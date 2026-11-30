@@ -28,7 +28,7 @@ use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInst
 use windows::Win32::System::Threading::{AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject};
 use windows::core::w;
 
-pub const SAMPLE_RATE: u32 = 48000;
+use crate::audio::SAMPLE_RATE;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 /// How many device periods of sound to keep queued. One is being played;
 /// the second covers this thread being scheduled a little late.

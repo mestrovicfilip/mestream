@@ -41,6 +41,21 @@ impl Resolution {
 }
 
 /// How far this machine's clock is ahead of UTC right now.
+#[cfg(not(windows))]
+fn utc_offset_minutes() -> i32 {
+    // SAFETY: `time` accepts null, and `localtime_r` fills the structure we pass.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut local: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut local).is_null() {
+            return 0;
+        }
+        (local.tm_gmtoff / 60) as i32
+    }
+}
+
+/// How far this machine's clock is ahead of UTC right now.
+#[cfg(windows)]
 fn utc_offset_minutes() -> i32 {
     use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     let mut zone = TIME_ZONE_INFORMATION::default();

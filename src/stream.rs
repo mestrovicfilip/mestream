@@ -1,9 +1,7 @@
 //! WebRTC connection to the console: media tracks plus the four data channels
 //! (message, control, input, chat) and their start-up handshake.
 
-use crate::gamepad;
 use crate::input::{self, GamepadState, InputEvent};
-use crate::video::AccessUnit;
 use crate::xhome::{RemoteCandidate, Resolution};
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
@@ -34,6 +32,13 @@ use webrtc::rtp_transceiver::rtp_codec::{
 use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
 use webrtc::rtp_transceiver::{RTCPFeedback, RTCRtpTransceiverInit};
 use webrtc::track::track_remote::TrackRemote;
+
+/// One complete encoded picture in Annex B format.
+pub struct AccessUnit {
+    pub data: Vec<u8>,
+    pub arrival: Instant,
+    pub rtp_timestamp: u32,
+}
 
 #[derive(Default)]
 pub struct Stats {
@@ -469,7 +474,9 @@ impl Stream {
                         stats.server_height.store(h, Ordering::Relaxed);
                         crate::status!("[input] console coordinate space {w}x{h}");
                     } else if d.len() >= 13 && u16::from(d[0]) == input::REPORT_VIBRATION {
-                        gamepad::rumble(d[4], d[5], u16::from_le_bytes([d[8], d[9]]));
+                        // Only Windows has a controller of its own to shake.
+                        #[cfg(windows)]
+                        crate::gamepad::rumble(d[4], d[5], u16::from_le_bytes([d[8], d[9]]));
                     }
                 })
             }));

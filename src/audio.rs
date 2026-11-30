@@ -1,18 +1,18 @@
 //! Audio path: Opus packets -> PCM -> default output device, through a
 //! buffer (see `pacing::AudioBuffer`) that holds no more than the network
-//! has shown it needs.
+//! has shown it needs. Decoding and buffering are the same everywhere; the
+//! output device is Windows' own on Windows and SDL's on an LG TV.
 
 use crate::pacing::AudioBuffer;
 use crate::settings;
-use crate::wasapi::{self, SAMPLE_RATE};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use bytes::Bytes;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 
-const CHANNELS: usize = 2;
+pub const SAMPLE_RATE: u32 = 48_000;
+pub const CHANNELS: usize = 2;
 /// The reserve kept on a calm network, and the most it may grow to on a rough one.
 const MIN_RESERVE_MS: usize = 10;
 const MAX_RESERVE_MS: usize = 80;
@@ -47,7 +47,7 @@ fn apply_volume(samples: &mut [f32], volume: f32) {
 
 /// What the sound card calls to get its next samples: takes them from the
 /// buffer and keeps the statistics up to date.
-fn player(buffer: Arc<Mutex<AudioBuffer>>, stats: Arc<AudioStats>) -> impl FnMut(&mut [f32]) + Send + 'static {
+pub fn player(buffer: Arc<Mutex<AudioBuffer>>, stats: Arc<AudioStats>) -> impl FnMut(&mut [f32]) + Send + 'static {
     move |out| {
         let mut buffer = buffer.lock().unwrap();
         buffer.pull(out);
@@ -58,16 +58,24 @@ fn player(buffer: Arc<Mutex<AudioBuffer>>, stats: Arc<AudioStats>) -> impl FnMut
     }
 }
 
+#[cfg(not(windows))]
+use crate::tv::sound::Output;
+
 /// The open sound output. Dropping it stops the sound.
+#[cfg(windows)]
 enum Output {
-    LowLatency(#[allow(dead_code)] wasapi::Output),
+    LowLatency(#[allow(dead_code)] crate::wasapi::Output),
     Standard(#[allow(dead_code)] cpal::Stream),
 }
 
+#[cfg(windows)]
 impl Output {
     /// Opens the low-latency output where the device allows it, and the
     /// ordinary one (10 ms blocks, any device format) everywhere else.
     fn open(buffer: &Arc<Mutex<AudioBuffer>>, stats: &Arc<AudioStats>) -> Result<Self> {
+        use crate::wasapi;
+        use anyhow::Context;
+        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         match wasapi::Output::start(player(buffer.clone(), stats.clone())) {
             Ok(output) => {
                 crate::status!("[audio] low-latency output, {:.1} ms blocks", output.block_ms);

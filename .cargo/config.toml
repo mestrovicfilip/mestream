@@ -1,0 +1,12 @@
+# Only the LG TV build needs settings here; see webos/build.sh.
+# LG TVs run 32-bit ARM programs, linked with the webosbrew toolchain's gcc.
+[target.armv7-unknown-linux-gnueabi]
+linker = "webos/scripts/gcc.sh"
+rustflags = [
+    # This target defaults to software floating point, which is very slow.
+    # The TV's processor has a real floating-point unit, so use it.
+    "-C", "target-feature=+neon,+vfp3,-soft-float",
+    "-C", "target-cpu=cortex-a73",
+    # The linker script wraps gcc; say so, since its name alone might not.
+    "-C", "linker-flavor=gcc",
+]

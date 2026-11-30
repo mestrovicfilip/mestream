@@ -1,38 +1,72 @@
-/// Prints a status line to the terminal and adds it to the start-up screen's log.
+//! Mestream runs on Windows (handhelds and PCs) and on LG TVs. Signing in,
+//! the session and the connection to the console are shared; what shows the
+//! picture and plays the sound is separate for each.
+
+// The TV version does not use everything the shared code offers yet.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+/// Prints a status line to the terminal and adds it to the start-up screen's
+/// log (on the TV: to the log file).
 #[macro_export]
 macro_rules! status {
     ($($arg:tt)*) => {{
         let line = format!($($arg)*);
         eprintln!("{line}");
+        #[cfg(windows)]
         $crate::overlay::log(&line);
+        #[cfg(not(windows))]
+        $crate::tv::log(&line);
     }};
 }
 
-mod app;
 mod audio;
 mod auth;
-mod console;
-mod gamepad;
 mod input;
-mod lifecycle;
-mod options;
-mod overlay;
 mod pacing;
-mod preview;
 mod session;
 mod settings;
 mod store;
 mod stream;
 mod text;
-mod video;
-mod wasapi;
-mod window;
 mod xhome;
 
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod console;
+#[cfg(windows)]
+mod gamepad;
+#[cfg(windows)]
+mod lifecycle;
+#[cfg(windows)]
+mod options;
+#[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
+mod preview;
+#[cfg(windows)]
+mod video;
+#[cfg(windows)]
+mod wasapi;
+#[cfg(windows)]
+mod window;
+
+#[cfg(not(windows))]
+mod tv;
+
 use anyhow::Result;
+#[cfg(windows)]
 use options::PlayOptions;
+#[cfg(windows)]
 use std::sync::atomic::Ordering;
 
+#[cfg(not(windows))]
+#[tokio::main]
+async fn main() -> Result<()> {
+    tv::run().await
+}
+
+#[cfg(windows)]
 const USAGE: &str = "\
 mestream - Xbox remote play client
 
@@ -71,6 +105,7 @@ While streaming: tap the picture, press Esc, or hold both sticks down to open
 the settings menu. View + Menu together act as the Xbox button.
 ";
 
+#[cfg(windows)]
 #[tokio::main]
 async fn main() -> Result<()> {
     video::enable_dpi_awareness();
@@ -82,6 +117,7 @@ async fn main() -> Result<()> {
     result
 }
 
+#[cfg(windows)]
 async fn run_command(args: &[String]) -> Result<()> {
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
@@ -112,6 +148,7 @@ async fn run_command(args: &[String]) -> Result<()> {
     }
 }
 
+#[cfg(windows)]
 async fn login() -> Result<()> {
     let http = session::http_client()?;
     let code = auth::begin_login(&http).await?;
@@ -122,6 +159,7 @@ async fn login() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 async fn consoles() -> Result<()> {
     let http = session::http_client()?;
     let account = auth::sign_in(&http).await?;

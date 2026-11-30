@@ -1,20 +1,34 @@
 //! What Mestream keeps on disk between runs, all in one folder: the sign-in
-//! token (encrypted with Windows DPAPI so only this Windows user on this
-//! machine can read it) and a note of the streaming session that is open.
+//! token and a note of the streaming session that is open.
+//!
+//! On Windows the token is encrypted with DPAPI, so only this Windows user on
+//! this machine can read it. An LG TV offers nothing like that to a program
+//! installed through Developer Mode, so there the token is a plain file that
+//! only programs on the TV can reach.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use std::path::PathBuf;
-use windows::Win32::Foundation::{HLOCAL, LocalFree};
-use windows::Win32::Security::Cryptography::{
-    CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData,
-};
 
 /// Lives directly under the user profile, not under AppData: Windows redirects
 /// AppData for processes started from packaged apps, so a token saved there by
 /// one launcher would be invisible to a normal terminal.
+#[cfg(windows)]
 pub fn dir() -> Result<PathBuf> {
     let base = std::env::var_os("USERPROFILE").context("USERPROFILE is not set")?;
     Ok(PathBuf::from(base).join(".mestream"))
+}
+
+/// On the TV: a folder that survives reinstalling the app if there is one,
+/// otherwise the app's own folder.
+#[cfg(not(windows))]
+pub fn dir() -> Result<PathBuf> {
+    let lasting = PathBuf::from("/media/developer/temp/mestream");
+    if std::fs::create_dir_all(&lasting).is_ok() {
+        return Ok(lasting);
+    }
+    let program = std::env::current_exe().context("cannot tell where the program is installed")?;
+    let app = program.parent().and_then(|bin| bin.parent()).context("the program is not inside an app folder")?;
+    Ok(app.join("data"))
 }
 
 fn session_path() -> Result<PathBuf> {
@@ -57,7 +71,16 @@ fn legacy_path() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("Mestream").join("auth.bin"))
 }
 
-fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>> {
+#[cfg(not(windows))]
+fn sealed(input: &[u8], _protect: bool) -> Result<Vec<u8>> {
+    Ok(input.to_vec())
+}
+
+#[cfg(windows)]
+fn sealed(input: &[u8], protect: bool) -> Result<Vec<u8>> {
+    use anyhow::anyhow;
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData};
     let blob_in = CRYPT_INTEGER_BLOB {
         cbData: input.len() as u32,
         pbData: input.as_ptr() as *mut u8,
@@ -81,7 +104,7 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>> {
 pub fn save_refresh_token(token: &str) -> Result<()> {
     let path = path()?;
     std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(&path, dpapi(token.as_bytes(), true)?)
+    std::fs::write(&path, sealed(token.as_bytes(), true)?)
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -93,13 +116,13 @@ pub fn load_refresh_token() -> Result<Option<String>> {
             let Some(old) = legacy_path().and_then(|p| std::fs::read(p).ok()) else {
                 return Ok(None);
             };
-            let token = String::from_utf8(dpapi(&old, false)?)?;
+            let token = String::from_utf8(sealed(&old, false)?)?;
             save_refresh_token(&token)?;
             return Ok(Some(token));
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
-    Ok(Some(String::from_utf8(dpapi(&data, false)?)?))
+    Ok(Some(String::from_utf8(sealed(&data, false)?)?))
 }
 
 pub fn clear() -> Result<()> {

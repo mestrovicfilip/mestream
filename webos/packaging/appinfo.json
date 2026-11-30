@@ -1,0 +1,10 @@
+{
+    "id": "com.mestapps.mestream",
+    "version": "0.2.0",
+    "vendor": "MestApps",
+    "type": "native",
+    "main": "bin/mestream",
+    "title": "Mestream",
+    "icon": "icon.png",
+    "largeIcon": "icon.png"
+}

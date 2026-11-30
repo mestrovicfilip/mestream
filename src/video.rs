@@ -37,12 +37,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCSTR, s, w};
 
-/// One complete encoded picture in Annex B format.
-pub struct AccessUnit {
-    pub data: Vec<u8>,
-    pub arrival: Instant,
-    pub rtp_timestamp: u32,
-}
+pub use crate::stream::AccessUnit;
 
 #[derive(Default)]
 pub struct VideoStats {
