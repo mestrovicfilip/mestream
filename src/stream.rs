@@ -134,6 +134,8 @@ fn message(target: &str, content: Value) -> Value {
 }
 
 const MAX_ACCESS_UNIT_BYTES: usize = 4 * 1024 * 1024;
+/// Video packets normally arrive every few milliseconds; this long without one means the video has stopped.
+const SILENCE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Where received video goes.
 #[derive(Clone, Default)]
@@ -169,7 +171,21 @@ async fn read_video(
     let mut waiting_for_keyframe = true;
     let mut last_keyframe_request: Option<Instant> = None;
 
-    while let Ok((packet, _)) = track.read_rtp().await {
+    loop {
+        let packet = match tokio::time::timeout(SILENCE, track.read_rtp()).await {
+            Ok(Ok((packet, _))) => packet,
+            Ok(Err(_)) => break,
+            // The video has gone quiet, which a console does after heavy
+            // loss. Whatever comes next will not decode without a keyframe,
+            // and asking for one is also what gets it going again.
+            Err(_) => {
+                waiting_for_keyframe = true;
+                unit.clear();
+                last_keyframe_request = Some(Instant::now());
+                send_json(&control, &json!({ "message": "videoKeyframeRequested", "ifrRequested": false })).await;
+                continue;
+            }
+        };
         let payload = &packet.payload;
         stats.video_packets.fetch_add(1, Ordering::Relaxed);
         stats.video_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);

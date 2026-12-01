@@ -3,7 +3,7 @@
 //! which is what lets the tests check sizes and taps without a window.
 
 use super::geometry::{Rect, unit};
-use crate::settings::Settings;
+use crate::settings::{MAX_SMOOTHING_MS, Settings};
 use crate::text::{Text, fill, text};
 
 /// One row of the menu.
@@ -40,10 +40,20 @@ pub struct Tab {
     pub items: &'static [Item],
 }
 
+#[cfg(windows)]
 pub const TABS: [Tab; 4] = [
     Tab { name: |t| t.tab_picture, items: &[Item::Sharpen, Item::Saturation, Item::Contrast] },
     Tab { name: |t| t.tab_stream, items: &[Item::Resolution, Item::Bitrate, Item::Sync, Item::Smoothing] },
     Tab { name: |t| t.tab_device, items: &[Item::Volume, Item::Rumble, Item::Stats] },
+    Tab { name: |t| t.tab_console, items: &[Item::SwitchConsole, Item::RestartConsole, Item::SignOut] },
+];
+
+/// On a TV the picture goes straight to the TV's own decoder, so the picture
+/// settings are the TV's, and there is no controller here to shake.
+#[cfg(not(windows))]
+pub const TABS: [Tab; 3] = [
+    Tab { name: |t| t.tab_stream, items: &[Item::Resolution, Item::Bitrate, Item::Smoothing] },
+    Tab { name: |t| t.tab_device, items: &[Item::Volume, Item::Stats] },
     Tab { name: |t| t.tab_console, items: &[Item::SwitchConsole, Item::RestartConsole, Item::SignOut] },
 ];
 
@@ -78,7 +88,7 @@ impl Item {
             Item::Saturation => Kind::Slider { min: 0.5, max: 2.0, step: 0.05 },
             Item::Contrast => Kind::Slider { min: 0.5, max: 1.5, step: 0.05 },
             Item::Bitrate => Kind::Slider { min: 2.0, max: 40.0, step: 1.0 },
-            Item::Smoothing => Kind::Slider { min: 0.0, max: 16.0, step: 2.0 },
+            Item::Smoothing => Kind::Slider { min: 0.0, max: MAX_SMOOTHING_MS, step: MAX_SMOOTHING_MS / 8.0 },
             Item::Volume => Kind::Slider { min: 0.0, max: 1.0, step: 0.1 },
             Item::Resolution => Kind::Choice(["720p", "1080p"]),
             Item::Sync => Kind::Choice([t.sync_vsync, t.sync_low_latency]),

@@ -35,16 +35,21 @@ pub struct Settings {
     pub console_id: Option<String>,
 }
 
+/// The most delay the picture smoothing may add. A TV on a wireless network
+/// gets its pictures in bursts, so it is allowed more than a handheld.
+pub const MAX_SMOOTHING_MS: f32 = if cfg!(windows) { 16.0 } else { 60.0 };
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             sharpen: 0.5,
             saturation: 1.0,
             contrast: 1.0,
-            resolution: 720,
+            // A handheld's small screen hides the difference; a TV does not.
+            resolution: if cfg!(windows) { 720 } else { 1080 },
             bitrate_kbps: 15_000,
             vsync: true,
-            smoothing_ms: 8.0,
+            smoothing_ms: if cfg!(windows) { 8.0 } else { 40.0 },
             volume: 1.0,
             rumble: true,
             show_stats: false,
@@ -63,7 +68,7 @@ impl Settings {
         self.sharpen = within(self.sharpen, 0.0, 1.0, defaults.sharpen);
         self.saturation = within(self.saturation, 0.5, 2.0, defaults.saturation);
         self.contrast = within(self.contrast, 0.5, 1.5, defaults.contrast);
-        self.smoothing_ms = within(self.smoothing_ms, 0.0, 16.0, defaults.smoothing_ms);
+        self.smoothing_ms = within(self.smoothing_ms, 0.0, MAX_SMOOTHING_MS, defaults.smoothing_ms);
         self.volume = within(self.volume, 0.0, 1.0, defaults.volume);
         self.bitrate_kbps = self.bitrate_kbps.clamp(2_000, 40_000);
         if self.resolution != 1080 {

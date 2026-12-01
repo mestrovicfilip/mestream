@@ -10,6 +10,7 @@
 use super::libs::Library;
 use anyhow::{Result, bail};
 use std::ffi::{CStr, CString, c_char, c_int, c_longlong, c_uint, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 const H264: c_int = 1;
@@ -36,6 +37,13 @@ struct MediaInfo {
 
 type StateChanged = extern "C" fn(c_int, c_longlong, *const c_char);
 
+/// The state the TV reports when the decoder has stopped for good, for
+/// example because the TV gave its video hardware to something else.
+const STATE_ERROR: c_int = 0x12;
+
+/// Set when the TV reports that the decoder has stopped for good.
+static FAILED: AtomicBool = AtomicBool::new(false);
+
 /// Called by the TV as the decoder starts up or runs into trouble.
 extern "C" fn state_changed(state: c_int, number: c_longlong, text: *const c_char) {
     let text = if text.is_null() {
@@ -44,7 +52,10 @@ extern "C" fn state_changed(state: c_int, number: c_longlong, text: *const c_cha
         // SAFETY: the TV passes a zero-terminated string that lives for this call.
         unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned()
     };
-    crate::status!("[video] decoder state {state:#x} ({number}) {text}");
+    crate::status!("[video] decoder state {state:#x} ({number}) {}", text.trim_end());
+    if state == STATE_ERROR {
+        FAILED.store(true, Ordering::Relaxed);
+    }
 }
 
 pub struct Decoder {
@@ -81,6 +92,7 @@ impl Decoder {
             video: VideoInfo { width, height, codec: H264, unknown: 0 },
             audio: AudioInfo { bytes: [0; 32] },
         };
+        FAILED.store(false, Ordering::Relaxed);
         // Timestamps given to the decoder count from this moment.
         decoder.loaded = Instant::now();
         // SAFETY: `info` is fully initialised and lives for the call.
@@ -89,6 +101,11 @@ impl Decoder {
         }
         crate::status!("[video] decoder accepted a {width}x{height} H.264 stream");
         Ok(decoder)
+    }
+
+    /// True once the TV has reported that this decoder will show nothing more.
+    pub fn has_failed(&self) -> bool {
+        FAILED.load(Ordering::Relaxed)
     }
 
     /// Milliseconds on the decoder's own clock.

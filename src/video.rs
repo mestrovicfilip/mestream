@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -39,31 +39,7 @@ use windows::core::{Interface, PCSTR, s, w};
 
 pub use crate::stream::AccessUnit;
 
-#[derive(Default)]
-pub struct VideoStats {
-    pub decoded: AtomicU64,
-    pub presented: AtomicU64,
-    pub skipped: AtomicU64,
-    /// Sum of (present time - packet arrival) in microseconds, for presented frames.
-    pub latency_us: AtomicU64,
-    pub width: AtomicU64,
-    pub height: AtomicU64,
-    /// Sum over presented frames of |interval to the previous present - one frame time|, microseconds.
-    pub cadence_error_us: AtomicU64,
-    /// Current adaptive smoothing delay in microseconds.
-    pub smoothing_us: AtomicU64,
-}
-
-pub struct VideoOptions {
-    pub fullscreen: bool,
-    /// Save the Nth presented frame as a BMP (used to verify the pipeline).
-    pub screenshot: Option<(PathBuf, u64)>,
-    /// Per-frame timing reports for the console's stream adaptation.
-    pub timings: Option<tokio::sync::mpsc::UnboundedSender<InputEvent>>,
-    /// Use our own shader (bicubic upscale, sharpening, exact colour maths).
-    /// When false the graphics driver's video processor does the conversion.
-    pub enhance: bool,
-}
+pub use crate::window::{VideoOptions, VideoStats};
 
 /// Keys the window passes on to the overlay.
 fn navigation_key(key: usize) -> Option<overlay::Nav> {
@@ -333,7 +309,7 @@ struct Renderer {
     /// The settings as last read; refreshed when their version changes.
     settings: settings::Settings,
     shader: Option<ShaderPass>,
-    painter: Option<overlay::Painter>,
+    painter: Option<overlay::Painter<overlay::Direct2d>>,
     settings_version: u64,
     /// When the first picture was shown; the start-up screen fades out from here.
     first_video_at: Option<Instant>,
@@ -683,11 +659,12 @@ impl Renderer {
     unsafe fn paint_overlay(&mut self, clear: bool, loader: f32) -> Result<()> {
         unsafe {
             if self.painter.is_none() {
-                self.painter = Some(overlay::Painter::new(&self.device, &self.back_buffer)?);
+                let canvas = overlay::Direct2d::new(&self.device, &self.back_buffer)?;
+                self.painter = Some(overlay::Painter::new(canvas));
             }
             let (w, h) = (self.target_size.0 as f32, self.target_size.1 as f32);
             let scene = overlay::Scene { clear, loader };
-            self.painter.as_mut().unwrap().paint(w, h, &scene)
+            self.painter.as_mut().unwrap().paint(w, h, &scene).map(|_| ())
         }
     }
 

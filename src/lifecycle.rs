@@ -6,8 +6,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use windows::Win32::System::Console::SetConsoleCtrlHandler;
-use windows::core::BOOL;
 
 /// The process is about to be ended from outside.
 pub static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -40,7 +38,9 @@ pub fn request_suspend_and_wait() {
     SUSPEND_REQUESTED.store(false, Ordering::Relaxed);
 }
 
-unsafe extern "system" fn console_event(kind: u32) -> BOOL {
+#[cfg(windows)]
+unsafe extern "system" fn console_event(kind: u32) -> windows::core::BOOL {
+    use windows::core::BOOL;
     // 2 = console window closed, 5 = log off, 6 = shut down.
     if matches!(kind, 2 | 5 | 6) {
         request_shutdown_and_wait();
@@ -50,7 +50,9 @@ unsafe extern "system" fn console_event(kind: u32) -> BOOL {
 }
 
 /// Makes closing the terminal window behave like a normal exit.
+#[cfg(windows)]
 pub fn install_console_handler() {
+    use windows::Win32::System::Console::SetConsoleCtrlHandler;
     unsafe {
         let _ = SetConsoleCtrlHandler(Some(console_event), true);
     }

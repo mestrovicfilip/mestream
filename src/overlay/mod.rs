@@ -7,12 +7,22 @@
 //! (`tap`, `navigate`). Whatever cannot be settled on the spot is queued as
 //! an `Action` for the connection code to pick up with `take_action`.
 
+mod canvas;
+#[cfg(windows)]
+mod direct2d;
 mod geometry;
 mod menu;
 mod paint;
 mod prompt;
 mod system;
 
+// The TV's canvas lives with the rest of the TV code and needs these names.
+#[cfg(not(windows))]
+pub use canvas::{Align, Canvas, Colour, Font};
+#[cfg(windows)]
+pub use direct2d::Direct2d;
+#[cfg(not(windows))]
+pub use geometry::Rect;
 pub use paint::{Painter, Scene};
 pub use prompt::{Action, Button, Prompt, Role, Style, Tone};
 

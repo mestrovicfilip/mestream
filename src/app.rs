@@ -74,6 +74,7 @@ pub async fn run(options: PlayOptions) -> Result<()> {
 
 /// When started from a shortcut we own the console window: let go of it so
 /// only the stream window is on screen. Started from a terminal, keep it.
+#[cfg(windows)]
 pub fn release_own_console() {
     use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
     unsafe {
@@ -83,6 +84,10 @@ pub fn release_own_console() {
         }
     }
 }
+
+/// A TV app has no console window to let go of.
+#[cfg(not(windows))]
+pub fn release_own_console() {}
 
 struct App {
     options: PlayOptions,
@@ -319,7 +324,9 @@ pub fn failure_prompt(detail: &str, explanation: Option<&str>) -> Prompt {
         let restart = Button::new(t.restart_console, Role::Do(Action::RestartConsole));
         prompt.buttons.push(restart.styled(Style::Warning).confirmed());
     }
-    prompt.buttons.push(Button::new(t.copy_error, Role::Copy));
+    if cfg!(windows) {
+        prompt.buttons.push(Button::new(t.copy_error, Role::Copy));
+    }
     prompt.buttons.push(Button::new(t.quit, Role::Quit).styled(Style::Danger));
     prompt
 }
@@ -336,11 +343,12 @@ pub fn sign_in_prompt(code: &auth::DeviceCode) -> Prompt {
     prompt.link = Some(format!("{}?otc={}", code.verification_uri, code.user_code));
     prompt.status = Some(t.sign_in_waiting.to_owned());
     prompt.copy_text = code.user_code.clone();
-    prompt.buttons = vec![
-        Button::new(t.open_browser, Role::Open),
-        Button::new(t.copy_code, Role::Copy),
-        Button::new(t.quit, Role::Quit).styled(Style::Danger),
-    ];
+    // A TV has no browser or clipboard worth offering: the code is entered on a phone.
+    if cfg!(windows) {
+        prompt.buttons.push(Button::new(t.open_browser, Role::Open));
+        prompt.buttons.push(Button::new(t.copy_code, Role::Copy));
+    }
+    prompt.buttons.push(Button::new(t.quit, Role::Quit).styled(Style::Danger));
     prompt
 }
 

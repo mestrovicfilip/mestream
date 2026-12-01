@@ -12,58 +12,58 @@ macro_rules! status {
     ($($arg:tt)*) => {{
         let line = format!($($arg)*);
         eprintln!("{line}");
-        #[cfg(windows)]
         $crate::overlay::log(&line);
         #[cfg(not(windows))]
         $crate::tv::log(&line);
     }};
 }
 
+mod app;
 mod audio;
 mod auth;
+mod console;
 mod input;
+mod lifecycle;
+mod options;
+mod overlay;
 mod pacing;
 mod session;
 mod settings;
 mod store;
 mod stream;
 mod text;
+mod window;
 mod xhome;
 
 #[cfg(windows)]
-mod app;
-#[cfg(windows)]
-mod console;
-#[cfg(windows)]
 mod gamepad;
-#[cfg(windows)]
-mod lifecycle;
-#[cfg(windows)]
-mod options;
-#[cfg(windows)]
-mod overlay;
 #[cfg(windows)]
 mod preview;
 #[cfg(windows)]
 mod video;
 #[cfg(windows)]
 mod wasapi;
-#[cfg(windows)]
-mod window;
 
 #[cfg(not(windows))]
 mod tv;
+// The TV's way of showing the picture stands in for the Windows one.
+#[cfg(not(windows))]
+use tv::video;
 
 use anyhow::Result;
-#[cfg(windows)]
 use options::PlayOptions;
-#[cfg(windows)]
 use std::sync::atomic::Ordering;
 
 #[cfg(not(windows))]
 #[tokio::main]
 async fn main() -> Result<()> {
-    tv::run().await
+    tv::start()?;
+    let result = app::run(PlayOptions::parse(&[], true)?).await;
+    lifecycle::CLEANED_UP.store(true, Ordering::Relaxed);
+    if let Err(error) = &result {
+        status!("[app] stopped: {error:#}");
+    }
+    result
 }
 
 #[cfg(windows)]

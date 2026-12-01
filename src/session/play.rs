@@ -1,11 +1,11 @@
-//! Running a stream on Windows: the window, sound, controller and the
-//! once-a-second report, until the stream ends.
+//! Running a stream: the window, sound, controller and the once-a-second
+//! report, until the stream ends.
 
 use super::{Closed, close_leftover_session, choose_console, ensure_signed_in, http_client, negotiate, provision, service, unless_closed};
 use crate::options::PlayOptions;
 use crate::window::Window;
 use crate::xhome::{StreamSession, XHome};
-use crate::{audio, auth, input, lifecycle, overlay, settings, store, stream, video};
+use crate::{audio, auth, input, lifecycle, overlay, settings, store, stream};
 use anyhow::Result;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -139,7 +139,7 @@ struct Totals {
 /// Prints the once-a-second measurement line and feeds the on-screen statistics.
 struct Reporter {
     last: Totals,
-    video: Arc<video::VideoStats>,
+    video: Arc<crate::window::VideoStats>,
     audio: Arc<audio::AudioStats>,
     runtime_lag_us: Arc<AtomicU64>,
     with_window: bool,
@@ -188,6 +188,9 @@ impl Reporter {
             overlay::set_stats(format!("{shown} fps   {megabits:.1} Mbit/s   {delay_ms:.1} ms"));
         }
         println!("{line}");
+        // The TV has no terminal: keep the measurements in its log file.
+        #[cfg(not(windows))]
+        crate::tv::log(&line);
         self.last = now;
     }
 
@@ -213,7 +216,7 @@ async fn run_stream(
         }
         None => {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            (Arc::new(video::VideoStats::default()), tx, Arc::new(tokio::sync::Mutex::new(rx)))
+            (Arc::new(crate::window::VideoStats::default()), tx, Arc::new(tokio::sync::Mutex::new(rx)))
         }
     };
     // Input meant for an earlier stream must not be replayed into this one.
@@ -281,6 +284,11 @@ async fn run_stream(
                     }
                     if let Some(action) = overlay::take_action() {
                         ended = Ended::Requested(action);
+                        break 'stream;
+                    }
+                    if reporter.video.failed.swap(false, Ordering::Relaxed) {
+                        crate::status!("[video] the picture stopped, opening the stream again");
+                        ended = Ended::Lost;
                         break 'stream;
                     }
                 }

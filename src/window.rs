@@ -3,16 +3,46 @@
 //! and it outlives individual streams: a reconnect draws into the same window.
 
 use crate::options::PlayOptions;
-use crate::{gamepad, input, lifecycle, stream, video};
+use crate::{input, lifecycle, stream, video};
 use anyhow::Result;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+#[derive(Default)]
+pub struct VideoStats {
+    pub decoded: AtomicU64,
+    pub presented: AtomicU64,
+    pub skipped: AtomicU64,
+    /// Sum of (present time - packet arrival) in microseconds, for presented frames.
+    pub latency_us: AtomicU64,
+    pub width: AtomicU64,
+    pub height: AtomicU64,
+    /// Sum over presented frames of |interval to the previous present - one frame time|, microseconds.
+    pub cadence_error_us: AtomicU64,
+    /// Current adaptive smoothing delay in microseconds.
+    pub smoothing_us: AtomicU64,
+    /// The picture can no longer be shown on this stream (a TV took its
+    /// decoder away): the stream has to be opened again.
+    pub failed: AtomicBool,
+}
+
+pub struct VideoOptions {
+    pub fullscreen: bool,
+    /// Save the Nth presented frame as a BMP (used to verify the pipeline).
+    pub screenshot: Option<(PathBuf, u64)>,
+    /// Per-frame timing reports for the console's stream adaptation.
+    pub timings: Option<tokio::sync::mpsc::UnboundedSender<input::InputEvent>>,
+    /// Use our own shader (bicubic upscale, sharpening, exact colour maths).
+    /// When false the graphics driver's video processor does the conversion.
+    pub enhance: bool,
+}
+
 pub struct Window {
     /// Encoded pictures for the window to decode and show.
-    pub frames: std::sync::mpsc::Sender<video::AccessUnit>,
-    pub stats: Arc<video::VideoStats>,
+    pub frames: std::sync::mpsc::Sender<stream::AccessUnit>,
+    pub stats: Arc<VideoStats>,
     /// Controller states and frame timings on their way to the console.
     pub input_tx: tokio::sync::mpsc::UnboundedSender<input::InputEvent>,
     pub input_rx: stream::InputQueue,
@@ -28,10 +58,10 @@ impl Window {
     pub fn open(options: &PlayOptions, closed: Arc<tokio::sync::watch::Sender<bool>>) -> Self {
         let (frames, frames_rx) = std::sync::mpsc::channel();
         let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel();
-        let stats = Arc::new(video::VideoStats::default());
+        let stats = Arc::new(VideoStats::default());
         let quit = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(None));
-        let video_options = video::VideoOptions {
+        let video_options = VideoOptions {
             fullscreen: options.fullscreen,
             screenshot: options.screenshot.clone().map(|path| (path, 300)),
             timings: Some(input_tx.clone()),
@@ -45,9 +75,11 @@ impl Window {
             })
         };
         let quit_gamepad = Arc::new(AtomicBool::new(false));
+        // On a TV the controller talks to the console directly for now.
+        #[cfg(windows)]
         {
             let (events, quit) = (input_tx.clone(), quit_gamepad.clone());
-            std::thread::spawn(move || gamepad::run(events, quit));
+            std::thread::spawn(move || crate::gamepad::run(events, quit));
         }
         Self {
             frames,

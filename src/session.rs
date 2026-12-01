@@ -8,10 +8,8 @@ use anyhow::{Result, anyhow};
 use std::time::{Duration, Instant};
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 
-#[cfg(windows)]
-mod desktop;
-#[cfg(windows)]
-pub use desktop::{Ended, connect_and_stream};
+mod play;
+pub use play::{Ended, connect_and_stream};
 
 /// Becomes true when the window is closed or the process is being ended.
 pub type Closed = tokio::sync::watch::Receiver<bool>;
@@ -178,5 +176,8 @@ pub async fn negotiate(stream: &stream::Stream, session: &StreamSession<'_>, clo
     let local = unless_closed(closed, stream.local_candidates()).await?;
     let remote = unless_closed(closed, session.exchange_ice(local)).await?;
     stream.add_remote_candidates(remote).await?;
-    wait_until_connected(stream).await
+    wait_until_connected(stream).await?;
+    #[cfg(not(windows))]
+    crate::tv::network::make_room_for_bursts();
+    Ok(())
 }
