@@ -21,6 +21,8 @@ pub struct PlayOptions {
     pub test_input: bool,
     /// Pretend the stream was lost after this many seconds (once).
     pub test_drop: Option<u64>,
+    /// Pretend this many percent of the video packets never arrive.
+    pub test_loss: f32,
 }
 
 impl PlayOptions {
@@ -38,6 +40,7 @@ impl PlayOptions {
             pc: None,
             test_input: false,
             test_drop: None,
+            test_loss: 0.0,
         };
         let mut it = args.iter();
         while let Some(arg) = it.next() {
@@ -55,6 +58,7 @@ impl PlayOptions {
                 "--plain" => options.enhance = false,
                 "--test-input" => options.test_input = true,
                 "--test-drop" => options.test_drop = Some(value()?.parse().context("--test-drop")?),
+                "--test-loss" => options.test_loss = value()?.parse().context("--test-loss")?,
                 "--1080p" => settings::override_with(|s| s.resolution = 1080),
                 "--tearing" => settings::override_with(|s| s.vsync = false),
                 "--bitrate" => {

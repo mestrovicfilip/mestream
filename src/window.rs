@@ -23,6 +23,11 @@ pub struct VideoStats {
     pub cadence_error_us: AtomicU64,
     /// Current adaptive smoothing delay in microseconds.
     pub smoothing_us: AtomicU64,
+    /// Sum of the pictures that were still waiting inside the TV each time it
+    /// was handed another, how often it said, and the most since the last read.
+    pub tv_waiting: AtomicU64,
+    pub tv_waiting_known: AtomicU64,
+    pub tv_waiting_most: AtomicU64,
     /// The picture can no longer be shown on this stream (a TV took its
     /// decoder away): the stream has to be opened again.
     pub failed: AtomicBool,

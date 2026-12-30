@@ -124,6 +124,8 @@ struct Totals {
     presented: u64,
     latency_us: u64,
     cadence_us: u64,
+    tv_waiting: u64,
+    tv_waiting_known: u64,
 }
 
 /// Prints the once-a-second measurement line and feeds the on-screen statistics.
@@ -151,6 +153,8 @@ impl Reporter {
             presented: video.presented.load(Ordering::Relaxed),
             latency_us: video.latency_us.load(Ordering::Relaxed),
             cadence_us: video.cadence_error_us.load(Ordering::Relaxed),
+            tv_waiting: video.tv_waiting.load(Ordering::Relaxed),
+            tv_waiting_known: video.tv_waiting_known.load(Ordering::Relaxed),
             ..Totals::default()
         };
         Self { pc, last_preparation_us: 0, last, video, audio, runtime_lag_us, with_window }
@@ -164,6 +168,8 @@ impl Reporter {
             presented: self.video.presented.load(Ordering::Relaxed),
             latency_us: self.video.latency_us.load(Ordering::Relaxed),
             cadence_us: self.video.cadence_error_us.load(Ordering::Relaxed),
+            tv_waiting: self.video.tv_waiting.load(Ordering::Relaxed),
+            tv_waiting_known: self.video.tv_waiting_known.load(Ordering::Relaxed),
         };
         let megabits = (now.bytes - self.last.bytes) as f64 * 8.0 / 1e6;
         let mut line = format!(
@@ -175,6 +181,9 @@ impl Reporter {
             s.video_lost.load(Ordering::Relaxed),
             s.audio_packets.load(Ordering::Relaxed),
         );
+        if self.pc.is_none() {
+            line += &format!("  resent {}", s.video_repaired.load(Ordering::Relaxed));
+        }
         line += &format!("  runtime lag {:.1} ms", self.runtime_lag_us.swap(0, Ordering::Relaxed) as f64 / 1000.0);
         if self.with_window {
             let shown = now.presented - self.last.presented;
@@ -186,6 +195,14 @@ impl Reporter {
                 self.video.smoothing_us.load(Ordering::Relaxed) as f64 / 1000.0,
                 per_frame_ms(now.cadence_us - self.last.cadence_us),
             );
+            let asked = now.tv_waiting_known - self.last.tv_waiting_known;
+            if asked > 0 {
+                line += &format!(
+                    "  waiting in the TV {:.2} (most {})",
+                    (now.tv_waiting - self.last.tv_waiting) as f64 / asked as f64,
+                    self.video.tv_waiting_most.swap(0, Ordering::Relaxed),
+                );
+            }
             line += &format!(
                 "  | audio played {:.1} s  peak {:.3}  waiting {} ms (reserve {})  underruns {}  caught up {} ms",
                 self.audio.played_frames.load(Ordering::Relaxed) as f64 / 48000.0,
@@ -228,7 +245,7 @@ async fn run_stream(
     window: Option<&mut Window>,
     closed: &Closed,
 ) -> Result<Ended> {
-    let mut sink = stream::VideoSink { dump: options.dump.clone(), frames: None, audio: None };
+    let mut sink = stream::VideoSink { dump: options.dump.clone(), frames: None, audio: None, test_loss: options.test_loss };
     let (video_stats, pad_events, input_queue) = match window.as_deref() {
         Some(window) => {
             sink.frames = Some(window.frames.clone());
@@ -394,7 +411,7 @@ pub async fn stream_from_pc(
 ) -> Result<Ended> {
     crate::status!("[pc] connecting");
     let (sound, audio_packets) = Sound::start(options.audio);
-    let sink = stream::VideoSink { dump: None, frames: Some(window.frames.clone()), audio: audio_packets };
+    let sink = stream::VideoSink { dump: None, frames: Some(window.frames.clone()), audio: audio_packets, test_loss: 0.0 };
     let receiver = Receiver::start(address, sink)?;
     let first_picture = async {
         let deadline = Instant::now() + Duration::from_secs(8);

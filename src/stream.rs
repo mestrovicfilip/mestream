@@ -2,6 +2,7 @@
 //! (message, control, input, chat) and their start-up handshake.
 
 use crate::input::{self, GamepadState, InputEvent};
+use crate::resend::{Next, Queue};
 use crate::xhome::{RemoteCandidate, Resolution};
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
@@ -9,12 +10,13 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 use tokio::sync::watch;
 use webrtc::api::APIBuilder;
 use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::{MIME_TYPE_H264, MIME_TYPE_OPUS, MediaEngine};
+use webrtc::api::setting_engine::SettingEngine;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
@@ -24,7 +26,9 @@ use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::rtcp::transport_feedbacks::transport_layer_nack::{TransportLayerNack, nack_pairs_from_sequence_numbers};
 use webrtc::rtp::codecs::h264::H264Packet;
+use webrtc::rtp::packet::Packet;
 use webrtc::rtp::packetizer::Depacketizer;
 use webrtc::rtp_transceiver::rtp_codec::{
     RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType,
@@ -47,6 +51,8 @@ pub struct Stats {
     pub video_frames: AtomicU64,
     pub video_keyframes: AtomicU64,
     pub video_lost: AtomicU64,
+    /// Missing packets that arrived after being asked for again.
+    pub video_repaired: AtomicU64,
     /// Longest wait between two consecutive pictures since the last read, in microseconds.
     pub video_max_gap_us: AtomicU64,
     pub audio_packets: AtomicU64,
@@ -136,6 +142,9 @@ fn message(target: &str, content: Value) -> Value {
 const MAX_ACCESS_UNIT_BYTES: usize = 4 * 1024 * 1024;
 /// Video packets normally arrive every few milliseconds; this long without one means the video has stopped.
 const SILENCE: std::time::Duration = std::time::Duration::from_millis(500);
+/// How many packets behind the newest one a resent packet may be. The usual
+/// 64 is only some 60 ms of video, about as long as we wait for one.
+const RESEND_WINDOW: usize = 1024;
 
 /// Where received video goes.
 #[derive(Clone, Default)]
@@ -146,10 +155,85 @@ pub struct VideoSink {
     pub frames: Option<std::sync::mpsc::Sender<AccessUnit>>,
     /// Deliver Opus packets to the audio thread.
     pub audio: Option<std::sync::mpsc::Sender<Bytes>>,
+    /// Pretend this many percent of the video packets never arrive.
+    pub test_loss: f32,
+}
+
+/// The console's video packets as they are needed: in order, with missing
+/// ones asked for again.
+struct Packets {
+    track: Arc<TrackRemote>,
+    /// Weak, since the connection itself keeps this reader alive.
+    connection: Weak<RTCPeerConnection>,
+    queue: Queue<(Packet, Instant)>,
+    quiet_since: Instant,
+    test_loss: f32,
+}
+
+enum Incoming {
+    Packet(Packet, Instant),
+    Lost(u64),
+    /// Nothing has arrived for `SILENCE`.
+    Quiet,
+    Ended,
+}
+
+impl Packets {
+    fn new(track: Arc<TrackRemote>, connection: Weak<RTCPeerConnection>, test_loss: f32) -> Self {
+        Self { track, connection, queue: Queue::new(), quiet_since: Instant::now(), test_loss }
+    }
+
+    async fn next(&mut self) -> Incoming {
+        loop {
+            let now = Instant::now();
+            match self.queue.next(now) {
+                Some(Next::Packet((packet, arrival))) => return Incoming::Packet(packet, arrival),
+                Some(Next::Lost(count)) => return Incoming::Lost(count),
+                None => {}
+            }
+            let wanted = self.queue.wanted(now);
+            self.ask_for(&wanted).await;
+
+            let quiet_at = self.quiet_since + SILENCE;
+            let until = self.queue.deadline().map_or(quiet_at, |deadline| deadline.min(quiet_at));
+            match tokio::time::timeout_at(until.into(), self.track.read_rtp()).await {
+                Ok(Ok((packet, _))) => {
+                    let now = Instant::now();
+                    self.quiet_since = now;
+                    if self.test_loss > 0.0 && lost_in_test(self.test_loss) {
+                        continue;
+                    }
+                    self.queue.push(packet.header.sequence_number, (packet, now), now);
+                }
+                Ok(Err(_)) => return Incoming::Ended,
+                Err(_) if Instant::now() >= quiet_at => {
+                    self.quiet_since = Instant::now();
+                    return Incoming::Quiet;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    async fn ask_for(&self, numbers: &[u16]) {
+        let Some(connection) = self.connection.upgrade().filter(|_| !numbers.is_empty()) else { return };
+        let request = TransportLayerNack {
+            sender_ssrc: 1,
+            media_ssrc: self.track.ssrc(),
+            nacks: nack_pairs_from_sequence_numbers(numbers),
+        };
+        // If this does not get through, the packet is asked for again or given up.
+        let _ = connection.write_rtcp(&[Box::new(request)]).await;
+    }
+}
+
+/// Picks `percent` of all packets at random (`--test-loss`).
+fn lost_in_test(percent: f32) -> bool {
+    (uuid::Uuid::new_v4().as_u128() % 10_000) < (percent * 100.0) as u128
 }
 
 async fn read_video(
-    track: Arc<TrackRemote>,
+    mut packets: Packets,
     stats: Arc<Stats>,
     sink: VideoSink,
     control: Arc<RTCDataChannel>,
@@ -162,7 +246,6 @@ async fn read_video(
         }
     });
     let mut depacketizer = H264Packet::default();
-    let mut last_seq: Option<u16> = None;
     let mut unit: Vec<u8> = Vec::new();
     let mut unit_ts: Option<u32> = None;
     let mut unit_arrival = Instant::now();
@@ -170,15 +253,22 @@ async fn read_video(
     // Nothing can be decoded until a keyframe arrives, at start and after loss.
     let mut waiting_for_keyframe = true;
     let mut last_keyframe_request: Option<Instant> = None;
+    // Packets are missing right before the next one.
+    let mut lost = false;
 
     loop {
-        let packet = match tokio::time::timeout(SILENCE, track.read_rtp()).await {
-            Ok(Ok((packet, _))) => packet,
-            Ok(Err(_)) => break,
+        let (packet, arrival) = match packets.next().await {
+            Incoming::Packet(packet, arrival) => (packet, arrival),
+            Incoming::Lost(count) => {
+                stats.video_lost.fetch_add(count, Ordering::Relaxed);
+                lost = true;
+                continue;
+            }
+            Incoming::Ended => break,
             // The video has gone quiet, which a console does after heavy
             // loss. Whatever comes next will not decode without a keyframe,
             // and asking for one is also what gets it going again.
-            Err(_) => {
+            Incoming::Quiet => {
                 waiting_for_keyframe = true;
                 unit.clear();
                 last_keyframe_request = Some(Instant::now());
@@ -189,20 +279,7 @@ async fn read_video(
         let payload = &packet.payload;
         stats.video_packets.fetch_add(1, Ordering::Relaxed);
         stats.video_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
-
-        let seq = packet.header.sequence_number;
-        let mut lost = false;
-        if let Some(prev) = last_seq {
-            let gap = seq.wrapping_sub(prev);
-            if gap == 0 || gap >= 0x8000 {
-                continue; // duplicate or late retransmission: the picture is already gone
-            }
-            if gap > 1 {
-                stats.video_lost.fetch_add(u64::from(gap - 1), Ordering::Relaxed);
-                lost = true;
-            }
-        }
-        last_seq = Some(seq);
+        stats.video_repaired.store(packets.queue.repaired, Ordering::Relaxed);
 
         if unit_ts != Some(packet.header.timestamp) {
             if !unit.is_empty() {
@@ -211,14 +288,13 @@ async fn read_video(
             unit_ts = Some(packet.header.timestamp);
             unit.clear();
             unit_is_keyframe = false;
-            let now = Instant::now();
-            let gap = now.duration_since(unit_arrival).as_micros() as u64;
+            let gap = arrival.saturating_duration_since(unit_arrival).as_micros() as u64;
             stats.video_max_gap_us.fetch_max(gap, Ordering::Relaxed);
-            unit_arrival = now;
+            unit_arrival = arrival;
             stats.video_frames.fetch_add(1, Ordering::Relaxed);
         }
 
-        if lost {
+        if std::mem::take(&mut lost) {
             waiting_for_keyframe = true;
             depacketizer = H264Packet::default();
             unit.clear();
@@ -279,7 +355,15 @@ impl Stream {
         let (stop, mut stopped) = watch::channel(false);
         let mut engine = media_engine()?;
         let registry = register_default_interceptors(Registry::new(), &mut engine)?;
+        let mut transport = SettingEngine::default();
+        transport.set_srtp_replay_protection_window(RESEND_WINDOW);
+        if sink.test_loss > 0.0 {
+            // The packets lost in a test did arrive, so when resent they come a second time.
+            transport.set_srtp_replay_protection_window(0);
+            transport.disable_srtp_replay_protection(true);
+        }
         let api = APIBuilder::new()
+            .with_setting_engine(transport)
             .with_media_engine(engine)
             .with_interceptor_registry(registry)
             .build();
@@ -500,10 +584,12 @@ impl Stream {
 
         {
             let stats = stats.clone();
+            let connection = Arc::downgrade(&pc);
             pc.on_track(Box::new(move |track, _receiver, _transceiver| {
                 let stats = stats.clone();
                 let sink = sink.clone();
                 let control = control_for_video.clone();
+                let connection = connection.clone();
                 Box::pin(async move {
                     let codec = track.codec();
                     crate::status!(
@@ -513,7 +599,8 @@ impl Stream {
                         codec.capability.sdp_fmtp_line
                     );
                     if track.kind() == RTPCodecType::Video {
-                        tokio::spawn(read_video(track, stats, sink, control));
+                        let packets = Packets::new(track, connection, sink.test_loss);
+                        tokio::spawn(read_video(packets, stats, sink, control));
                     } else {
                         tokio::spawn(async move {
                             while let Ok((packet, _)) = track.read_rtp().await {

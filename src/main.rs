@@ -29,6 +29,7 @@ mod options;
 mod overlay;
 mod pacing;
 mod pc;
+mod resend;
 mod session;
 mod settings;
 mod store;
@@ -92,6 +93,7 @@ mestream - Xbox remote play client
     For testing:
       --test-input               press d-pad right once, 3 seconds in
       --test-drop N              drop the stream once after N seconds
+      --test-loss PERCENT        pretend this share of the video packets is lost
 
   mestream host                  stream this PC's screen and sound to Mestream on a TV
   mestream allow-wifi-restart [off]

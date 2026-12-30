@@ -64,7 +64,7 @@ impl Playing {
     }
 
     /// Hands one picture to the decoder, starting the decoder if need be.
-    fn show(&mut self, unit: &AccessUnit) -> Result<()> {
+    fn show(&mut self, unit: &AccessUnit, stats: &VideoStats) -> Result<()> {
         if self.decoder.is_none() {
             let height = settings::get().resolution as i32;
             self.decoder = Some(Decoder::open(super::APP_ID, height * 16 / 9, height)?);
@@ -72,6 +72,13 @@ impl Playing {
         let decoder = self.decoder.as_ref().expect("opened above");
         if decoder.has_failed() {
             bail!("the TV stopped the decoder");
+        }
+        // One still waiting now has already been there for a whole picture's time.
+        if let Some(waiting) = decoder.waiting_pictures() {
+            let waiting = waiting.max(0) as u64;
+            stats.tv_waiting.fetch_add(waiting, Ordering::Relaxed);
+            stats.tv_waiting_known.fetch_add(1, Ordering::Relaxed);
+            stats.tv_waiting_most.fetch_max(waiting, Ordering::Relaxed);
         }
         decoder.feed(&unit.data, decoder.clock_ms())?;
         if self.first_video_at.is_none() {
@@ -138,7 +145,7 @@ pub fn run(
                     std::thread::sleep(Duration::from_secs_f64(hold_ms / 1000.0));
                 }
 
-                match playing.show(&unit) {
+                match playing.show(&unit, &stats) {
                     Ok(()) => {
                         stats.decoded.fetch_add(1, Ordering::Relaxed);
                         stats.presented.fetch_add(1, Ordering::Relaxed);
