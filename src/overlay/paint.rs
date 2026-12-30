@@ -4,7 +4,7 @@
 
 use super::canvas::{Canvas, Colour, Font};
 use super::geometry::Rect;
-use super::menu::{self, Item, Kind, Layout, TABS};
+use super::menu::{self, Item, Kind, Layout, Source};
 use super::prompt::{self, Prompt, Style};
 use super::{Armed, QrCode, STATE};
 use crate::settings::{self, Settings};
@@ -32,6 +32,7 @@ pub struct Scene {
 struct Frame {
     menu_open: bool,
     toggled_at: Option<Instant>,
+    source: Source,
     tab: usize,
     /// The focused control, when the focus ring should be visible.
     focus: Option<usize>,
@@ -50,6 +51,7 @@ impl Frame {
         Self {
             menu_open: state.menu_open,
             toggled_at: state.toggled_at,
+            source: state.source,
             tab: state.tab,
             focus: state.focus_shown.then_some(state.focus),
             armed: state.armed.filter(|(what, _)| state.is_armed(*what)).map(|(what, _)| what),
@@ -186,7 +188,7 @@ impl<C: Canvas> Painter<C> {
             return Ok(false);
         }
 
-        let layout = menu::layout(width, height, frame.tab);
+        let layout = menu::layout(width, height, frame.source, frame.tab);
         let u = layout.unit;
         self.canvas.begin(u, scene.clear)?;
         if show_stats {
@@ -346,7 +348,7 @@ impl<C: Canvas> Painter<C> {
         self.fill(&at(&l.close), 14.0 * u, white(0.07 * a));
         self.text("\u{2715}", Font::Button, &at(&l.close), white(0.75 * a));
 
-        for (index, (rect, tab)) in l.tabs.iter().zip(&TABS).enumerate() {
+        for (index, (rect, tab)) in l.tabs.iter().zip(menu::tabs(frame.source)).enumerate() {
             let rect = at(rect);
             let name = (tab.name)(t);
             if index == frame.tab {

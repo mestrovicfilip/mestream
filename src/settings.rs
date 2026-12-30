@@ -33,6 +33,12 @@ pub struct Settings {
     pub show_stats: bool,
     /// The console to play on; `None` until one has been chosen.
     pub console_id: Option<String>,
+    /// Play a PC's sound here instead of on the PC.
+    pub pc_sound: bool,
+    /// The network this PC may be shared on; `None` until a TV has connected.
+    pub home_network: Option<String>,
+    /// The sound output that is muted while a TV plays this PC's sound.
+    pub muted_output: Option<String>,
 }
 
 /// The most delay the picture smoothing may add. A TV on a wireless network
@@ -54,6 +60,9 @@ impl Default for Settings {
             rumble: true,
             show_stats: false,
             console_id: None,
+            pc_sound: true,
+            home_network: None,
+            muted_output: None,
         }
     }
 }

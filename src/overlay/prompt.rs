@@ -12,6 +12,10 @@ pub enum Action {
     Reconnect,
     RestartConsole,
     SwitchConsole,
+    /// Choose between the Xbox and the PCs on the network.
+    SwitchSource,
+    /// Restart the Wi-Fi card of the PC being played from.
+    RestartPcWifi,
     SignOut,
     /// The nth entry of the prompt's list.
     Pick(usize),

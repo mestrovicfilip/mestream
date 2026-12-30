@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 
 mod play;
-pub use play::{Ended, connect_and_stream};
+pub use play::{Ended, connect_and_stream, stream_from_pc};
 
 /// Becomes true when the window is closed or the process is being ended.
 pub type Closed = tokio::sync::watch::Receiver<bool>;

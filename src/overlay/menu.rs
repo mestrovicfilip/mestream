@@ -19,6 +19,9 @@ pub enum Item {
     Volume,
     Rumble,
     Stats,
+    PcSound,
+    SwitchSource,
+    RestartPcWifi,
     SwitchConsole,
     RestartConsole,
     SignOut,
@@ -40,22 +43,61 @@ pub struct Tab {
     pub items: &'static [Item],
 }
 
+/// What is being streamed, which decides what there is to adjust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Xbox,
+    Pc,
+}
+
 #[cfg(windows)]
-pub const TABS: [Tab; 4] = [
+const TAB_COUNT: usize = 4;
+#[cfg(not(windows))]
+const TAB_COUNT: usize = 3;
+
+pub type Tabs = [Tab; TAB_COUNT];
+
+#[cfg(windows)]
+static XBOX_TABS: Tabs = [
     Tab { name: |t| t.tab_picture, items: &[Item::Sharpen, Item::Saturation, Item::Contrast] },
     Tab { name: |t| t.tab_stream, items: &[Item::Resolution, Item::Bitrate, Item::Sync, Item::Smoothing] },
     Tab { name: |t| t.tab_device, items: &[Item::Volume, Item::Rumble, Item::Stats] },
     Tab { name: |t| t.tab_console, items: &[Item::SwitchConsole, Item::RestartConsole, Item::SignOut] },
 ];
 
+#[cfg(windows)]
+static PC_TABS: Tabs = [
+    Tab { name: |t| t.tab_picture, items: &[Item::Sharpen, Item::Saturation, Item::Contrast] },
+    Tab { name: |t| t.tab_stream, items: &[Item::Resolution, Item::Bitrate, Item::Sync, Item::Smoothing] },
+    Tab { name: |t| t.tab_device, items: &[Item::PcSound, Item::Volume, Item::Stats] },
+    Tab { name: |t| t.tab_source, items: &[Item::SwitchSource, Item::RestartPcWifi] },
+];
+
 /// On a TV the picture goes straight to the TV's own decoder, so the picture
 /// settings are the TV's, and there is no controller here to shake.
 #[cfg(not(windows))]
-pub const TABS: [Tab; 3] = [
+static XBOX_TABS: Tabs = [
     Tab { name: |t| t.tab_stream, items: &[Item::Resolution, Item::Bitrate, Item::Smoothing] },
     Tab { name: |t| t.tab_device, items: &[Item::Volume, Item::Stats] },
-    Tab { name: |t| t.tab_console, items: &[Item::SwitchConsole, Item::RestartConsole, Item::SignOut] },
+    Tab {
+        name: |t| t.tab_source,
+        items: &[Item::SwitchSource, Item::SwitchConsole, Item::RestartConsole, Item::SignOut],
+    },
 ];
+
+#[cfg(not(windows))]
+static PC_TABS: Tabs = [
+    Tab { name: |t| t.tab_stream, items: &[Item::Resolution, Item::Bitrate, Item::Smoothing] },
+    Tab { name: |t| t.tab_device, items: &[Item::PcSound, Item::Volume, Item::Stats] },
+    Tab { name: |t| t.tab_source, items: &[Item::SwitchSource, Item::RestartPcWifi] },
+];
+
+pub fn tabs(source: Source) -> &'static Tabs {
+    match source {
+        Source::Xbox => &XBOX_TABS,
+        Source::Pc => &PC_TABS,
+    }
+}
 
 /// The menu has room for this many rows; a tab must not hold more.
 #[cfg(test)]
@@ -75,6 +117,9 @@ impl Item {
             Item::Volume => t.volume,
             Item::Rumble => t.rumble,
             Item::Stats => t.statistics,
+            Item::PcSound => t.pc_sound,
+            Item::SwitchSource => t.switch_source_about,
+            Item::RestartPcWifi => t.restart_wifi_about,
             Item::SwitchConsole => t.switch_console_about,
             Item::RestartConsole => t.restart_console_about,
             Item::SignOut => t.sign_out_about,
@@ -92,9 +137,9 @@ impl Item {
             Item::Volume => Kind::Slider { min: 0.0, max: 1.0, step: 0.1 },
             Item::Resolution => Kind::Choice(["720p", "1080p"]),
             Item::Sync => Kind::Choice([t.sync_vsync, t.sync_low_latency]),
-            Item::Rumble | Item::Stats => Kind::Choice([t.off, t.on]),
-            Item::SwitchConsole => Kind::Action { confirm: false },
-            Item::RestartConsole | Item::SignOut => Kind::Action { confirm: true },
+            Item::Rumble | Item::Stats | Item::PcSound => Kind::Choice([t.off, t.on]),
+            Item::SwitchConsole | Item::SwitchSource => Kind::Action { confirm: false },
+            Item::RestartConsole | Item::RestartPcWifi | Item::SignOut => Kind::Action { confirm: true },
         }
     }
 
@@ -112,6 +157,9 @@ impl Item {
             Item::Volume => t.about_volume,
             Item::Rumble => t.about_rumble,
             Item::Stats => t.about_statistics,
+            Item::PcSound => t.about_pc_sound,
+            Item::SwitchSource => t.about_switch_source,
+            Item::RestartPcWifi => t.about_restart_wifi,
             Item::RestartConsole => t.about_restart_console,
             Item::SignOut => t.about_sign_out,
             Item::SwitchConsole if console_name.is_empty() => "",
@@ -124,6 +172,8 @@ impl Item {
     pub fn action_label(self) -> &'static str {
         let t = text();
         match self {
+            Item::SwitchSource => t.switch_source,
+            Item::RestartPcWifi => t.restart_wifi,
             Item::SwitchConsole => t.switch_console,
             Item::RestartConsole => t.restart_console,
             Item::SignOut => t.sign_out,
@@ -163,6 +213,7 @@ impl Item {
             Item::Sync => usize::from(!s.vsync),
             Item::Rumble => usize::from(s.rumble),
             Item::Stats => usize::from(s.show_stats),
+            Item::PcSound => usize::from(s.pc_sound),
             _ => 0,
         }
     }
@@ -174,6 +225,7 @@ impl Item {
             Item::Sync => s.vsync = !second,
             Item::Rumble => s.rumble = second,
             Item::Stats => s.show_stats = second,
+            Item::PcSound => s.pc_sound = second,
             _ => {}
         }
     }
@@ -244,7 +296,7 @@ pub struct Layout {
     pub sheet: Rect,
     pub title: Rect,
     pub close: Rect,
-    pub tabs: [Rect; TABS.len()],
+    pub tabs: [Rect; TAB_COUNT],
     pub rows: Vec<Row>,
     pub reset: Rect,
     pub quit: Rect,
@@ -268,7 +320,7 @@ pub enum Hit {
 
 /// Geometry of the menu, docked to the right edge, for the given tab. All
 /// sizes scale with the screen height so controls stay finger-sized.
-pub fn layout(width: f32, height: f32, tab: usize) -> Layout {
+pub fn layout(width: f32, height: f32, source: Source, tab: usize) -> Layout {
     let u = unit(height);
     let sheet_width = (460.0 * u).min(width * 0.6);
     let sheet = Rect { left: width - sheet_width, top: 0.0, right: width, bottom: height };
@@ -281,9 +333,9 @@ pub fn layout(width: f32, height: f32, tab: usize) -> Layout {
     let close = Rect { left: right - button, top: pad, right, bottom: pad + button };
 
     let tab_gap = 6.0 * u;
-    let tab_width = (right - left - tab_gap * (TABS.len() - 1) as f32) / TABS.len() as f32;
+    let tab_width = (right - left - tab_gap * (TAB_COUNT - 1) as f32) / TAB_COUNT as f32;
     let tabs_top = title.bottom + 4.0 * u;
-    let tabs = std::array::from_fn(|index| {
+    let tab_rects = std::array::from_fn(|index| {
         let tab_left = left + index as f32 * (tab_width + tab_gap);
         Rect { left: tab_left, top: tabs_top, right: tab_left + tab_width, bottom: tabs_top + 52.0 * u }
     });
@@ -306,14 +358,14 @@ pub fn layout(width: f32, height: f32, tab: usize) -> Layout {
         ];
         Row { item, label, value, about, control, minus, track, plus, options }
     };
-    let rows = TABS[tab].items.iter().enumerate().map(|(index, item)| row(index, *item)).collect();
+    let rows = tabs(source)[tab].items.iter().enumerate().map(|(index, item)| row(index, *item)).collect();
 
     let footer_top = height - pad - button;
     let middle = (left + right) / 2.0;
     let reset = Rect { left, top: footer_top, right: middle - 6.0 * u, bottom: footer_top + button };
     let quit = Rect { left: middle + 6.0 * u, top: footer_top, right, bottom: footer_top + button };
 
-    Layout { sheet, title, close, tabs, rows, reset, quit, unit: u }
+    Layout { sheet, title, close, tabs: tab_rects, rows, reset, quit, unit: u }
 }
 
 pub fn hit(layout: &Layout, x: f32, y: f32) -> Hit {
@@ -356,9 +408,9 @@ mod tests {
     #[test]
     fn every_tab_fits_and_its_controls_are_finger_sized() {
         for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (1920.0, 1200.0), (1280.0, 800.0)] {
-            for tab in 0..TABS.len() {
-                assert!(TABS[tab].items.len() <= MAX_ROWS);
-                let l = layout(w, h, tab);
+            for (source, tab) in [Source::Xbox, Source::Pc].into_iter().flat_map(|s| (0..TAB_COUNT).map(move |t| (s, t))) {
+                assert!(tabs(source)[tab].items.len() <= MAX_ROWS);
+                let l = layout(w, h, source, tab);
                 assert_eq!(l.sheet.right, w);
                 assert!(l.sheet.left >= w * 0.4, "the picture stays visible beside the menu");
                 let inside =
@@ -393,14 +445,14 @@ mod tests {
 
     #[test]
     fn a_full_tab_fits_on_the_smallest_screen() {
-        let l = layout(1280.0, 720.0, 1);
+        let l = layout(1280.0, 720.0, Source::Xbox, 1);
         assert_eq!(l.rows.len(), MAX_ROWS);
         assert!(l.rows[MAX_ROWS - 1].control.bottom <= l.reset.top);
     }
 
     #[test]
     fn taps_map_to_the_right_controls() {
-        let picture = layout(1280.0, 720.0, 0);
+        let picture = layout(1280.0, 720.0, Source::Xbox, 0);
         let (x, y) = center(&picture.rows[0].plus);
         assert_eq!(hit(&picture, x, y), Hit::Adjust(Item::Sharpen, 1));
         let (x, y) = center(&picture.rows[1].minus);
@@ -417,17 +469,17 @@ mod tests {
         assert_eq!(hit(&picture, x, y), Hit::Close);
         assert_eq!(hit(&picture, 100.0, 360.0), Hit::Outside);
 
-        let stream = layout(1280.0, 720.0, 1);
+        let stream = layout(1280.0, 720.0, Source::Xbox, 1);
         let (x, y) = center(&stream.rows[0].options[1]);
         assert_eq!(hit(&stream, x, y), Hit::Choose(Item::Resolution, 1));
-        let console = layout(1280.0, 720.0, 3);
+        let console = layout(1280.0, 720.0, Source::Xbox, 3);
         let (x, y) = center(&console.rows[2].control);
         assert_eq!(hit(&console, x, y), Hit::Act(Item::SignOut));
     }
 
     #[test]
     fn every_setting_has_an_explanation_that_fits_on_one_line() {
-        for tab in &TABS {
+        for tab in XBOX_TABS.iter().chain(&PC_TABS) {
             for item in tab.items {
                 let about = item.about("XBOX");
                 assert!(!about.is_empty(), "{item:?} has no explanation");

@@ -3,10 +3,12 @@
 
 use super::{Closed, close_leftover_session, choose_console, ensure_signed_in, http_client, negotiate, provision, service, unless_closed};
 use crate::options::PlayOptions;
-use crate::window::Window;
+use crate::pc::receive::{PcStats, Receiver};
+use crate::text::text;
+use crate::window::{VideoStats, Window};
 use crate::xhome::{StreamSession, XHome};
 use crate::{audio, auth, input, lifecycle, overlay, settings, store, stream};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -68,18 +70,6 @@ async fn stream_on_console(
     result
 }
 
-/// Raises the given flags when dropped, so helper threads stop however the
-/// stream function is left.
-struct StopOnDrop(Vec<Arc<AtomicBool>>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        for flag in &self.0 {
-            flag.store(true, Ordering::Relaxed);
-        }
-    }
-}
-
 /// Tells the overlay a stream is running for as long as this lives.
 struct Streaming;
 
@@ -138,6 +128,9 @@ struct Totals {
 
 /// Prints the once-a-second measurement line and feeds the on-screen statistics.
 struct Reporter {
+    /// Present while streaming from a PC, which reports its own share of the delay.
+    pc: Option<Arc<PcStats>>,
+    last_preparation_us: u64,
     last: Totals,
     video: Arc<crate::window::VideoStats>,
     audio: Arc<audio::AudioStats>,
@@ -146,6 +139,23 @@ struct Reporter {
 }
 
 impl Reporter {
+    fn new(
+        video: Arc<VideoStats>,
+        audio: Arc<audio::AudioStats>,
+        runtime_lag_us: Arc<AtomicU64>,
+        with_window: bool,
+        pc: Option<Arc<PcStats>>,
+    ) -> Self {
+        // The window's counters keep running across reconnects: start from where they are.
+        let last = Totals {
+            presented: video.presented.load(Ordering::Relaxed),
+            latency_us: video.latency_us.load(Ordering::Relaxed),
+            cadence_us: video.cadence_error_us.load(Ordering::Relaxed),
+            ..Totals::default()
+        };
+        Self { pc, last_preparation_us: 0, last, video, audio, runtime_lag_us, with_window }
+    }
+
     fn report(&mut self, second: u64, s: &stream::Stats) {
         let now = Totals {
             bytes: s.video_bytes.load(Ordering::Relaxed),
@@ -185,7 +195,17 @@ impl Reporter {
                 self.audio.underruns.load(Ordering::Relaxed),
                 self.audio.skipped_frames.load(Ordering::Relaxed) / 48,
             );
-            overlay::set_stats(format!("{shown} fps   {megabits:.1} Mbit/s   {delay_ms:.1} ms"));
+            let mut stats = format!("{shown} fps   {megabits:.1} Mbit/s   {delay_ms:.1} ms");
+            if let Some(pc) = &self.pc {
+                let total = pc.preparation_us.load(Ordering::Relaxed);
+                let pictures = (now.frames - self.last.frames).max(1);
+                let pc_ms = (total - self.last_preparation_us) as f64 / pictures as f64 / 1000.0;
+                self.last_preparation_us = total;
+                let repaired = pc.repaired.load(Ordering::Relaxed);
+                line += &format!("  | on the PC {pc_ms:.1} ms  repaired {repaired}");
+                stats += &format!(" + PC {pc_ms:.1} ms");
+            }
+            overlay::set_stats(stats);
         }
         println!("{line}");
         // The TV has no terminal: keep the measurements in its log file.
@@ -224,20 +244,8 @@ async fn run_stream(
         while queue.try_recv().is_ok() {}
     }
 
-    let audio_stats = Arc::new(audio::AudioStats::default());
-    let quit_audio = Arc::new(AtomicBool::new(false));
-    let _stop_audio = StopOnDrop(vec![quit_audio.clone()]);
-    let mut audio_thread = None;
-    if window.is_some() && options.audio {
-        let (tx, rx) = std::sync::mpsc::channel();
-        sink.audio = Some(tx);
-        let (stats, quit) = (audio_stats.clone(), quit_audio.clone());
-        audio_thread = Some(std::thread::spawn(move || {
-            if let Err(e) = audio::run(rx, stats, quit) {
-                crate::status!("[audio] disabled: {e:#}");
-            }
-        }));
-    }
+    let (sound, audio_packets) = Sound::start(window.is_some() && options.audio);
+    sink.audio = audio_packets;
     if options.test_input {
         send_test_input(pad_events);
     }
@@ -247,21 +255,71 @@ async fn run_stream(
     negotiate(&stream, session, closed).await?;
     crate::status!("[webrtc] connected ({} ms since start)", started.elapsed().as_millis());
 
+    let ended = watch(options, closed, window.is_some(), video_stats, &sound, &stream.stats, Sender::Console(session)).await;
+    stream.close().await;
+    // The window stays open: the caller either closes it or connects again into it.
+    Ok(ended)
+}
+
+/// The thread that plays the stream's sound, for as long as this lives.
+struct Sound {
+    stats: Arc<audio::AudioStats>,
+    quit: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Sound {
+    /// Returns where to deliver the sound packets, if they are to be played.
+    fn start(wanted: bool) -> (Self, Option<std::sync::mpsc::Sender<bytes::Bytes>>) {
+        let stats = Arc::new(audio::AudioStats::default());
+        let quit = Arc::new(AtomicBool::new(false));
+        let mut sound = Self { stats: stats.clone(), quit: quit.clone(), thread: None };
+        if !wanted {
+            return (sound, None);
+        }
+        let (packets, received) = std::sync::mpsc::channel();
+        sound.thread = Some(std::thread::spawn(move || {
+            if let Err(e) = audio::run(received, stats, quit) {
+                crate::status!("[audio] disabled: {e:#}");
+            }
+        }));
+        (sound, Some(packets))
+    }
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Who is sending, and what has to be done now and then to keep it sending.
+enum Sender<'a> {
+    Console(&'a StreamSession<'a>),
+    /// The queue collects reports meant for a console; nobody reads them here.
+    Pc(&'a Arc<PcStats>, stream::InputQueue),
+}
+
+/// Stays with a running stream until it ends, one way or another.
+async fn watch(
+    options: &PlayOptions,
+    closed: &Closed,
+    with_window: bool,
+    video_stats: Arc<VideoStats>,
+    sound: &Sound,
+    stats: &stream::Stats,
+    from: Sender<'_>,
+) -> Ended {
     let _streaming = Streaming::begin();
     let (runtime_lag_us, lag_watchdog) = watch_runtime_lag();
-    let mut reporter = Reporter {
-        // The window's counters keep running across reconnects: start from where they are.
-        last: Totals {
-            presented: video_stats.presented.load(Ordering::Relaxed),
-            latency_us: video_stats.latency_us.load(Ordering::Relaxed),
-            cadence_us: video_stats.cadence_error_us.load(Ordering::Relaxed),
-            ..Totals::default()
-        },
-        video: video_stats,
-        audio: audio_stats,
-        runtime_lag_us,
-        with_window: window.is_some(),
+    let pc_stats = match &from {
+        Sender::Console(_) => None,
+        Sender::Pc(pc_stats, _) => Some((*pc_stats).clone()),
     };
+    let mut reporter = Reporter::new(video_stats, sound.stats.clone(), runtime_lag_us, with_window, pc_stats);
 
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.tick().await;
@@ -300,27 +358,62 @@ async fn run_stream(
             ended = Ended::Lost;
             break;
         }
-        silent_seconds = if reporter.packets_since_last(&stream.stats) == 0 { silent_seconds + 1 } else { 0 };
+        silent_seconds = if reporter.packets_since_last(stats) == 0 { silent_seconds + 1 } else { 0 };
         if silent_seconds >= 4 {
-            crate::status!("[webrtc] no video for 4 seconds");
+            crate::status!("[video] nothing received for 4 seconds");
             ended = Ended::Lost;
             break;
         }
-        reporter.report(second, &stream.stats);
-        if last_keepalive.elapsed() > Duration::from_secs(30) {
-            last_keepalive = Instant::now();
-            if let Err(e) = session.keepalive().await {
-                crate::status!("[session] keepalive failed: {e}");
+        reporter.report(second, stats);
+        match &from {
+            Sender::Console(session) if last_keepalive.elapsed() > Duration::from_secs(30) => {
+                last_keepalive = Instant::now();
+                if let Err(e) = session.keepalive().await {
+                    crate::status!("[session] keepalive failed: {e}");
+                }
+            }
+            Sender::Console(_) => {}
+            Sender::Pc(_, reports) => {
+                if let Ok(mut reports) = reports.try_lock() {
+                    while reports.try_recv().is_ok() {}
+                }
             }
         }
     }
 
     lag_watchdog.abort();
-    stream.close().await;
-    quit_audio.store(true, Ordering::Relaxed);
-    if let Some(thread) = audio_thread {
-        let _ = thread.join();
-    }
-    // The window stays open: the caller either closes it or connects again into it.
+    ended
+}
+
+/// Shows a PC's screen until the stream ends.
+pub async fn stream_from_pc(
+    options: &PlayOptions,
+    window: &mut Window,
+    closed: &Closed,
+    address: std::net::SocketAddr,
+) -> Result<Ended> {
+    crate::status!("[pc] connecting");
+    let (sound, audio_packets) = Sound::start(options.audio);
+    let sink = stream::VideoSink { dump: None, frames: Some(window.frames.clone()), audio: audio_packets };
+    let receiver = Receiver::start(address, sink)?;
+    let first_picture = async {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while receiver.stats.video_frames.load(Ordering::Relaxed) == 0 {
+            if receiver.pc_stats.refused.load(Ordering::Relaxed) {
+                bail!(text().pc_refused);
+            }
+            if Instant::now() > deadline {
+                bail!(text().pc_silent);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    };
+    unless_closed(closed, first_picture).await?;
+    crate::status!("[pc] connected");
+    let from = Sender::Pc(&receiver.pc_stats, window.input_rx.clone());
+    let ended = watch(options, closed, true, window.stats.clone(), &sound, &receiver.stats, from).await;
+    // Nobody is waiting on a session of ours, so the PC may sleep right away.
+    lifecycle::SESSION_CLOSED.store(true, Ordering::Relaxed);
     Ok(ended)
 }

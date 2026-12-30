@@ -2,6 +2,7 @@
 
 use crate::settings;
 use anyhow::{Context, Result, anyhow, bail};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 pub struct PlayOptions {
@@ -15,6 +16,8 @@ pub struct PlayOptions {
     pub enhance: bool,
     pub dump: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
+    /// Show this PC instead of an Xbox.
+    pub pc: Option<SocketAddr>,
     pub test_input: bool,
     /// Pretend the stream was lost after this many seconds (once).
     pub test_drop: Option<u64>,
@@ -32,6 +35,7 @@ impl PlayOptions {
             enhance: true,
             dump: None,
             screenshot: None,
+            pc: None,
             test_input: false,
             test_drop: None,
         };
@@ -42,6 +46,10 @@ impl PlayOptions {
                 "--seconds" => options.seconds = value()?.parse().context("--seconds")?,
                 "--dump" => options.dump = Some(PathBuf::from(value()?)),
                 "--screenshot" => options.screenshot = Some(PathBuf::from(value()?)),
+                "--pc" => {
+                    let address: IpAddr = value()?.parse().context("--pc")?;
+                    options.pc = Some(SocketAddr::new(address, crate::pc::protocol::PORT));
+                }
                 "--windowed" => options.fullscreen = false,
                 "--no-audio" => options.audio = false,
                 "--plain" => options.enhance = false,

@@ -10,6 +10,7 @@ pub const TEXT: Text = Text {
     tab_stream: "Stream",
     tab_device: "Device",
     tab_console: "Console",
+    tab_source: "Source",
     sharpness: "Sharpness",
     saturation: "Saturation",
     contrast: "Contrast",
@@ -29,6 +30,11 @@ pub const TEXT: Text = Text {
     switch_console_about: "Play on a different Xbox",
     restart_console: "Restart console",
     restart_console_about: "Helps when the console stops responding",
+    switch_source: "Switch source",
+    switch_source_about: "Play from an Xbox or a PC",
+    restart_wifi: "Restart the PC's Wi-Fi",
+    restart_wifi_about: "Helps when the picture keeps stuttering",
+    pc_sound: "Sound on this TV",
     sign_out: "Sign out",
     sign_out_about: "Forget this Microsoft account",
     confirm: "Press again to confirm",
@@ -49,6 +55,35 @@ pub const TEXT: Text = Text {
     about_switch_console: "Currently connected to {0}.",
     about_restart_console: "Closes whatever is running on the console.",
     about_sign_out: "You will need to sign in again.",
+    about_switch_source: "Closes this stream and shows the list.",
+    about_restart_wifi: "The stream comes back by itself in about 15 seconds.",
+    about_pc_sound: "On: heard here, not on the PC. Off: the other way round.",
+
+    // Choosing where to play from
+    pick_source_title: "What do you want to play?",
+    pick_source_body: "To play from a PC, start Mestream Host on it.",
+    pick_source_waiting: "Looking for PCs on this network",
+    source_xbox: "Xbox",
+    source_xbox_about: "Remote play from your console",
+    source_pc_about: "PC on this network",
+    pc_silent: "The PC does not answer. Check that it is on and that Mestream Host is running.",
+    pc_refused: "The PC turned the request down. Another TV may be watching, or the PC does not \
+        recognise this network as its home: click its Mestream Host icon beside the clock to allow it.",
+    wifi_not_allowed: "This has to be allowed on the PC once: click the Mestream Host icon beside the clock \
+        and choose \"Let the TV restart this PC's Wi-Fi\".",
+
+    // Sharing a PC, shown beside the clock
+    host_waiting: "waiting for a TV",
+    host_streaming: "streaming to {0}",
+    host_not_home: "a TV was turned down, because this is not the home network",
+    host_here: "Use this network as home",
+    host_wifi_allow: "Let the TV restart this PC's Wi-Fi",
+    host_wifi_allowed: "the TV can now restart this PC's Wi-Fi",
+    host_wifi_forbidden: "the TV can no longer restart this PC's Wi-Fi",
+    host_wifi_asked: "a TV asked to restart the Wi-Fi; click this icon to allow it",
+    host_wifi_restarting: "restarting the Wi-Fi",
+    stop_sharing: "Stop sharing",
+    already_sharing: "Mestream Host is already running. Look for its icon beside the clock.",
 
     // Sign-in
     sign_in_title: "Sign in to Xbox",

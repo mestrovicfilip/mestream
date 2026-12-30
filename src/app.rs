@@ -4,11 +4,13 @@
 
 use crate::options::PlayOptions;
 use crate::overlay::{self, Action, Button, Prompt, Role, Style, Tone};
+use crate::pc::receive::{self, Finder, Pc};
 use crate::session::{self, Closed, Ended, Need, unless_closed};
 use crate::text::{fill, text};
 use crate::window::Window;
 use crate::{auth, console, lifecycle, settings, store};
 use anyhow::{Error, Result};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -21,10 +23,12 @@ enum Step {
     /// Connect and stream. The number says which attempt at getting a lost
     /// stream back this is; 0 for a connection the user asked for.
     Connect(u32),
+    ChooseSource,
     SignIn,
     ChooseConsole,
     NoConsole,
     RestartConsole,
+    RestartPcWifi,
     Failed(Error),
     Leave,
 }
@@ -56,16 +60,21 @@ pub async fn run(options: PlayOptions) -> Result<()> {
     }
 
     release_own_console();
-    let mut app = App { window: Window::open(&options, closed_tx), options, closed, account: None, renewed_sign_in: false };
-    let mut step = FRESH;
+    // A TV asks what to play from. On Windows it is the Xbox unless told otherwise.
+    let mut step = if cfg!(windows) || options.pc.is_some() { FRESH } else { Step::ChooseSource };
+    let window = Window::open(&options, closed_tx);
+    let mut app = App { window, pc: None, options, closed, account: None, renewed_sign_in: false };
+    app.play_from(app.options.pc);
     while !*app.closed.borrow() {
         step = match step {
             Step::Connect(attempt) => app.connect(attempt).await,
             Step::Leave => break,
+            Step::ChooseSource => app.choose_source().await,
             Step::SignIn => app.sign_in().await,
             Step::ChooseConsole => app.choose_console().await,
             Step::NoConsole => app.no_console().await,
             Step::RestartConsole => app.restart_console().await,
+            Step::RestartPcWifi => app.restart_pc_wifi().await,
             Step::Failed(error) => app.failed(error).await,
         };
     }
@@ -93,6 +102,8 @@ struct App {
     options: PlayOptions,
     window: Window,
     closed: Closed,
+    /// The PC to play from, or `None` for the Xbox.
+    pc: Option<SocketAddr>,
     /// The sign-in, kept so a reconnect does not have to repeat it.
     account: Option<auth::Session>,
     /// A rejected sign-in has already been renewed once since the last
@@ -111,8 +122,13 @@ impl App {
                 return Step::Leave;
             }
         }
-        let result =
-            session::connect_and_stream(&self.options, Some(&mut self.window), &self.closed, &mut self.account).await;
+        let result = match self.pc {
+            Some(pc) => session::stream_from_pc(&self.options, &mut self.window, &self.closed, pc).await,
+            None => {
+                let window = Some(&mut self.window);
+                session::connect_and_stream(&self.options, window, &self.closed, &mut self.account).await
+            }
+        };
         if result.is_ok() {
             self.renewed_sign_in = false;
         }
@@ -157,6 +173,8 @@ impl App {
             Action::Retry | Action::Reconnect | Action::Pick(_) => FRESH,
             Action::RestartConsole => Step::RestartConsole,
             Action::SwitchConsole => Step::ChooseConsole,
+            Action::SwitchSource => Step::ChooseSource,
+            Action::RestartPcWifi => Step::RestartPcWifi,
             Action::SignOut => self.sign_out(),
         }
     }
@@ -216,6 +234,42 @@ impl App {
                 }
                 Err(error) if error.is::<auth::CodeExpired>() => continue,
                 Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn play_from(&mut self, pc: Option<SocketAddr>) {
+        self.pc = pc;
+        overlay::set_source(if pc.is_some() { overlay::Source::Pc } else { overlay::Source::Xbox });
+    }
+
+    /// Lists the Xbox and every PC that answers, adding PCs as they turn up.
+    async fn choose_source(&mut self) -> Step {
+        let mut finder = match Finder::new() {
+            Ok(finder) => finder,
+            Err(error) => return Step::Failed(error),
+        };
+        let mut pcs: Vec<Pc> = Vec::new();
+        overlay::show_prompt(source_prompt(&pcs));
+        loop {
+            match overlay::take_action() {
+                Some(Action::Pick(index)) => {
+                    // The Xbox comes first in the list, then the PCs.
+                    let pc = index.checked_sub(1).and_then(|index| pcs.get(index));
+                    self.play_from(pc.map(|pc| pc.address));
+                    overlay::begin_reconnect();
+                    return FRESH;
+                }
+                Some(action) => return self.step_for(action),
+                None => {}
+            }
+            let found = finder.look();
+            if found != pcs {
+                pcs = found.to_vec();
+                overlay::update_prompt_list(source_list(&pcs));
+            }
+            if !self.pause(Duration::from_millis(50)).await {
+                return Step::Leave;
             }
         }
     }
@@ -280,16 +334,34 @@ impl App {
         }
     }
 
+    /// The PC's network goes away for a few seconds; the usual attempts to
+    /// reconnect then find it again.
+    async fn restart_pc_wifi(&mut self) -> Step {
+        overlay::begin_reconnect();
+        let Some(pc) = self.pc else { return FRESH };
+        crate::status!("[pc] asking for a Wi-Fi restart");
+        let asked = async { tokio::task::spawn_blocking(move || receive::restart_wifi(pc)).await? };
+        match unless_closed(&self.closed, asked).await {
+            Ok(()) => {
+                crate::status!("[pc] restarting its Wi-Fi");
+                if self.pause(Duration::from_secs(5)).await { Step::Connect(1) } else { Step::Leave }
+            }
+            Err(error) => Step::Failed(error),
+        }
+    }
+
     async fn failed(&mut self, error: Error) -> Step {
         let detail = format!("{error:#}");
         eprintln!("[error] {detail}");
         // The console's own settings often explain a failure better than the error does.
-        let console_id = settings::get().console_id;
-        let lookup = tokio::time::timeout(Duration::from_secs(8), console::explain_failure(console_id.as_deref()));
-        let explanation = match unless_closed(&self.closed, async { Ok(lookup.await) }).await {
-            Ok(Ok(explanation)) => explanation,
-            _ => None,
-        };
+        let mut explanation = None;
+        if self.pc.is_none() {
+            let console_id = settings::get().console_id;
+            let lookup = tokio::time::timeout(Duration::from_secs(8), console::explain_failure(console_id.as_deref()));
+            if let Ok(Ok(found)) = unless_closed(&self.closed, async { Ok(lookup.await) }).await {
+                explanation = found;
+            }
+        }
         overlay::show_prompt(failure_prompt(&detail, explanation));
         self.after_prompt().await
     }
@@ -326,8 +398,27 @@ pub fn failure_prompt(detail: &str, explanation: Option<&str>) -> Prompt {
     }
     if cfg!(windows) {
         prompt.buttons.push(Button::new(t.copy_error, Role::Copy));
+    } else {
+        prompt.buttons.push(Button::new(t.switch_source, Role::Do(Action::SwitchSource)));
     }
     prompt.buttons.push(Button::new(t.quit, Role::Quit).styled(Style::Danger));
+    prompt
+}
+
+/// What there is to play from: (name, explanation) of the Xbox and each PC.
+fn source_list(pcs: &[Pc]) -> Vec<(String, String)> {
+    let t = text();
+    let mut list = vec![(t.source_xbox.to_owned(), t.source_xbox_about.to_owned())];
+    list.extend(pcs.iter().map(|pc| (pc.name.clone(), t.source_pc_about.to_owned())));
+    list
+}
+
+fn source_prompt(pcs: &[Pc]) -> Prompt {
+    let t = text();
+    let mut prompt = Prompt::new(Tone::Neutral, t.pick_source_title, t.pick_source_body);
+    prompt.status = Some(t.pick_source_waiting.to_owned());
+    prompt.list = source_list(pcs);
+    prompt.buttons = vec![Button::new(t.quit, Role::Quit).styled(Style::Danger)];
     prompt
 }
 

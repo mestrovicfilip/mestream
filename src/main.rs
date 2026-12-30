@@ -1,6 +1,7 @@
 //! Mestream runs on Windows (handhelds and PCs) and on LG TVs. Signing in,
 //! the session and the connection to the console are shared; what shows the
-//! picture and plays the sound is separate for each.
+//! picture and plays the sound is separate for each. A Windows PC can also be
+//! the one that streams, to a TV on the same network (see `pc`).
 
 // The TV version does not use everything the shared code offers yet.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -27,6 +28,7 @@ mod lifecycle;
 mod options;
 mod overlay;
 mod pacing;
+mod pc;
 mod session;
 mod settings;
 mod store;
@@ -86,9 +88,15 @@ mestream - Xbox remote play client
       --sharpen N                sharpening, 0 (off) to 1
       --saturation N             colour intensity, 1 = unchanged
       --contrast N               contrast, 1 = unchanged
+      --pc ADDRESS               show a PC that runs `mestream host` instead of an Xbox
     For testing:
       --test-input               press d-pad right once, 3 seconds in
       --test-drop N              drop the stream once after N seconds
+
+  mestream host                  stream this PC's screen and sound to Mestream on a TV
+  mestream allow-wifi-restart [off]
+                                 let the TV restart this PC's Wi-Fi card, or stop
+                                 letting it (run as administrator)
 
   mestream login                 sign in from the terminal with a Microsoft device code
   mestream logout                forget the stored sign-in
@@ -124,6 +132,12 @@ async fn run_command(args: &[String]) -> Result<()> {
         None => app::run(PlayOptions::parse(&[], true)?).await,
         Some("play") => app::run(PlayOptions::parse(rest, true)?).await,
         Some("probe") => app::run(PlayOptions::parse(rest, false)?).await,
+        Some("host") => {
+            app::release_own_console();
+            // Runs its own threads and blocks until sharing is stopped.
+            tokio::task::spawn_blocking(pc::host::run).await?
+        }
+        Some(pc::wifi::COMMAND) => pc::wifi::set_allowed(rest.first().is_none_or(|word| word != "off")),
         Some("login") => login().await,
         Some("logout") => {
             store::clear()?;

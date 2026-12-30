@@ -23,12 +23,13 @@ pub use canvas::{Align, Canvas, Colour, Font};
 pub use direct2d::Direct2d;
 #[cfg(not(windows))]
 pub use geometry::Rect;
+pub use menu::Source;
 pub use paint::{Painter, Scene};
 pub use prompt::{Action, Button, Prompt, Role, Style, Tone};
 
 use crate::settings;
 use crate::text::text;
-use menu::{Hit, Item, Kind, TABS};
+use menu::{Hit, Item, Kind, tabs};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -52,6 +53,7 @@ struct QrCode {
 }
 
 struct State {
+    source: Source,
     menu_open: bool,
     /// When the menu was last opened or closed, for the slide animation.
     toggled_at: Option<Instant>,
@@ -117,6 +119,7 @@ static STATE: Mutex<State> = Mutex::new(State::new());
 impl State {
     const fn new() -> Self {
         Self {
+            source: Source::Xbox,
             menu_open: false,
             toggled_at: None,
             tab: 0,
@@ -183,7 +186,7 @@ impl State {
     /// Number of things the focus can be on in the menu: the rows, then the
     /// two buttons at the bottom.
     fn menu_targets(&self) -> usize {
-        TABS[self.tab].items.len() + 2
+        tabs(self.source)[self.tab].items.len() + 2
     }
 
     fn press_menu(&mut self, hit: Hit) {
@@ -196,6 +199,8 @@ impl State {
                     return;
                 }
                 let action = match item {
+                    Item::SwitchSource => Action::SwitchSource,
+                    Item::RestartPcWifi => Action::RestartPcWifi,
                     Item::SwitchConsole => Action::SwitchConsole,
                     Item::RestartConsole => Action::RestartConsole,
                     Item::SignOut => Action::SignOut,
@@ -212,7 +217,7 @@ impl State {
                 self.armed = None;
             }
             Hit::Reset => {
-                let items = TABS[self.tab].items;
+                let items = tabs(self.source)[self.tab].items;
                 settings::update(|s| items.iter().for_each(|item| item.reset(s)));
             }
             Hit::Quit => self.quit = true,
@@ -321,11 +326,26 @@ pub fn show_prompt(prompt: Prompt) {
     state.close_menu();
     state.prompt_qr = qr;
     state.focus = 0;
+    // A TV is used with its remote: show from the start where the focus is.
+    state.focus_shown |= cfg!(not(windows));
     state.armed = None;
     state.copied_at = None;
     state.reconnecting = false;
     state.actions.clear();
     state.prompt = Some(prompt);
+}
+
+/// Replaces the entries of the prompt that is up, keeping the focus where it is.
+pub fn update_prompt_list(list: Vec<(String, String)>) {
+    let mut state = STATE.lock().unwrap();
+    let focus = state.focus;
+    let Some(prompt) = state.prompt.as_mut() else { return };
+    let before = std::mem::replace(&mut prompt.list, list).len();
+    let now = prompt.list.len();
+    if focus >= before {
+        // On a button: those come after the entries.
+        state.focus = focus - before + now;
+    }
 }
 
 pub fn prompt_shown() -> bool {
@@ -383,6 +403,13 @@ pub fn set_stats(line: String) {
     STATE.lock().unwrap().stats = line;
 }
 
+/// Tells the menu what is being streamed.
+pub fn set_source(source: Source) {
+    let mut state = STATE.lock().unwrap();
+    state.source = source;
+    state.tab = 0;
+}
+
 pub fn set_console_name(name: &str) {
     STATE.lock().unwrap().console_name = name.to_owned();
 }
@@ -433,7 +460,7 @@ pub fn tap(x: f32, y: f32, client_width: f32, client_height: f32) {
             state.press_prompt(target);
         }
     } else if state.menu_open {
-        let hit = menu::hit(&menu::layout(width, height, state.tab), x, y);
+        let hit = menu::hit(&menu::layout(width, height, state.source, state.tab), x, y);
         state.press_menu(hit);
     } else {
         state.open_menu();
@@ -488,14 +515,14 @@ fn navigate_prompt(state: &mut State, nav: Nav, revealing: bool) {
 }
 
 fn navigate_menu(state: &mut State, nav: Nav, revealing: bool) {
-    let items = TABS[state.tab].items;
+    let items = tabs(state.source)[state.tab].items;
     let targets = state.menu_targets();
     let focused_item = items.get(state.focus).copied();
     let footer = [Hit::Reset, Hit::Quit];
     match nav {
         Nav::Back => state.close_menu(),
         Nav::PreviousTab | Nav::NextTab => {
-            let tab = step(state.tab, TABS.len(), nav == Nav::NextTab);
+            let tab = step(state.tab, tabs(state.source).len(), nav == Nav::NextTab);
             state.press_menu(Hit::Tab(tab));
         }
         _ if revealing => {}
@@ -534,7 +561,7 @@ pub fn preview_menu(tab: usize, focus: Option<usize>) {
     let mut state = STATE.lock().unwrap();
     state.streaming = true;
     state.open_menu();
-    state.tab = tab.min(TABS.len() - 1);
+    state.tab = tab.min(tabs(state.source).len() - 1);
     state.toggled_at = None;
     state.console_name = "XBOX".to_owned();
     if let Some(focus) = focus {
