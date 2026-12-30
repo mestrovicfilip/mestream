@@ -3,18 +3,28 @@
 [![CI](https://github.com/mestrovicfilip/mestream/actions/workflows/ci.yml/badge.svg)](https://github.com/mestrovicfilip/mestream/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/mestrovicfilip/mestream)](https://github.com/mestrovicfilip/mestream/releases/latest)
 
-A small, fast Xbox remote play client for Windows handhelds. It streams your
-own Xbox console to your device over your home network, with the least delay
-the hardware allows.
+A small, fast game streaming app for your home network, built for the least
+delay the hardware allows. It has three parts:
+
+| | Runs on | What it does |
+|---|---|---|
+| **Mestream** | Windows handhelds and PCs | plays your own Xbox console on the device |
+| **Mestream for TV** | LG TVs (webOS) | plays your Xbox, or a Windows PC, on the TV |
+| **Mestream Host** | the Windows PC | sends that PC's screen and sound to the TV |
 
 ![The settings panel open over the stream](assets/screenshots/settings-picture.png)
 
-Built for and tested on the **ASUS ROG Xbox Ally X**. It should run on the
-other ROG Ally models and on any Windows 11 PC with an Xbox-compatible
-controller, but those have not been tested.
+Built for and tested on the **ASUS ROG Xbox Ally X**, an **LG OLED C5** and an
+**Xbox Series S**. It should run on the other ROG Ally models and on any
+Windows 11 PC with an Xbox-compatible controller, and may run on other recent
+LG TVs, but those have not been tested.
+
+> **New since 0.2.0.** The TV app and Mestream Host are not part of the latest
+> release yet. Until the next one, [build them yourself](#build-it-yourself)
+> from the `develop` branch.
 
 > **Unofficial.** Mestream is not made by, endorsed by, or affiliated with
-> Microsoft, Xbox or ASUS. It talks to the same undocumented services the
+> Microsoft, Xbox, ASUS or LG. It talks to the same undocumented services the
 > official remote play clients use; they can change or stop working at any
 > time. Use it with your own account and console, at your own risk.
 
@@ -24,6 +34,8 @@ controller, but those have not been tested.
   a picture arrives to the moment it is on screen
 - its own scaling and sharpening, with sharpness, saturation and contrast
   adjustable while you play
+- lost video packets are asked for again at once, so a weak moment on the
+  Wi-Fi does not freeze the picture
 - controller input sent the moment it happens, vibration included
 - sound that waits only as long as the network requires, typically about 20 ms
 - reconnects by itself after the stream drops or the device wakes from sleep
@@ -36,6 +48,9 @@ controller, but those have not been tested.
 | Stream settings | Device settings | Console actions |
 |---|---|---|
 | ![Resolution, bitrate, display sync and smoothing](assets/screenshots/settings-stream.png) | ![Volume, vibration and statistics](assets/screenshots/settings-device.png) | ![Switch console, restart console, sign out](assets/screenshots/settings-console.png) |
+
+That is the Windows version. The TV version shows the picture as the TV's own
+decoder does and is worked with the remote; see [On an LG TV](#on-an-lg-tv).
 
 ## Before you start
 
@@ -88,6 +103,8 @@ stands in for it.
 
 ## Settings
 
+In the Windows version:
+
 | Tab | Setting | Notes |
 | --- | --- | --- |
 | Picture | Sharpness, saturation, contrast | applied at once |
@@ -100,6 +117,65 @@ stands in for it.
 
 Settings are kept in `%USERPROFILE%\.mestream\settings.json`.
 
+## On an LG TV
+
+The TV shows an Xbox, or a Windows PC that runs Mestream Host. Pictures go
+straight to the TV's own video decoder.
+
+**Controller.** The TV app does not pass a controller on. Connect it to the
+machine that runs the game: to the Xbox itself, or to the PC. That works from
+another room as far as the controller's own radio reaches.
+
+**Install.** LG's store does not carry Mestream, so the TV has to be in
+Developer Mode:
+
+1. Install LG's *Developer Mode* app on the TV, sign in with a free LG
+   developer account, and turn on *Dev Mode Status* and *Key Server*. The mode
+   runs out after a while; extend it in the same app.
+2. Install the `.ipk` file with
+   [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop), or
+   with LG's command line tools once the TV is set up there as `tv`:
+
+   ```powershell
+   ares-install --device tv com.mestapps.mestream_0.2.0_arm.ipk
+   ```
+
+**Use.** Choose Xbox or a PC with the remote. For the Xbox you sign in with a
+code, as on Windows. While something is playing, **OK** or **Back** opens the
+menu, the arrows move in it, and the red and green buttons switch tabs. The
+menu has resolution, bitrate, smoothing, volume and statistics, and a *Source*
+tab to switch between machines.
+
+A TV on 5 GHz Wi-Fi and a console on a cable work well. On 2.4 GHz expect
+stutter.
+
+## Mestream Host: a PC on the TV
+
+Mestream Host sends the PC's screen (up to 1080p at 60 fps) and its sound to
+Mestream on the TV.
+
+1. On the PC run `mestream host`, or *Mestream Host* from the release zip. If
+   Windows Firewall asks, allow it on private networks.
+2. An icon appears beside the clock. Nothing is captured until a TV asks.
+3. On the TV, choose the PC from the list.
+
+- **Sound on this TV** (*Device* tab): when on, the sound plays on the TV and
+  the PC is muted; when off, it stays on the PC and its headphones.
+- **Restart the PC's Wi-Fi** (*Source* tab): some Wi-Fi cards get into a state
+  where the picture keeps stuttering until they are restarted. This does it
+  from the sofa. It has to be allowed on the PC once, from the icon's menu,
+  because it needs administrator rights.
+
+Encoding uses AMD's own interface where there is one, and Windows' general
+one elsewhere. Only AMD has been tested.
+
+> **There is no password, and the stream is not encrypted.** Anyone on the
+> same network can watch the PC's screen and hear its sound while Mestream
+> Host is running. It answers only to addresses of a home network, and only on
+> the network the first TV connected from; other networks are refused until
+> you allow them from the icon's menu. Run it only on a network where you
+> trust everyone, and stop it when you are done.
+
 ## If something goes wrong
 
 The failure screen says what happened and offers *Try again*, *Copy error*
@@ -111,7 +187,13 @@ console*.
 - **No console found**: remote features are off, or the console is signed in
   to a different account.
 - **Stutter**: lower the bitrate, use a wired connection for the console, and
-  turn on *Statistics* to see what the network is doing.
+  turn on *Statistics* to see what the network is doing. If a PC is the
+  source, try *Restart the PC's Wi-Fi*.
+- **The TV does not find the PC**: Mestream Host is not running, the firewall
+  blocks it, or the two are on different networks (a guest Wi-Fi, for one).
+- **The PC turns the TV down**: another TV is watching, or the PC is on a
+  network it does not know as home. Click the icon beside the clock and choose
+  *Use this network as home*.
 
 From a terminal, `mestream diagnose` prints what the Xbox service knows about
 your consoles, and `mestream help` lists every command.
@@ -134,7 +216,26 @@ cargo test
 
 The program is `target\release\mestream.exe`. `assets\package.ps1` builds it
 and makes the release zip; `assets\make-shortcut.ps1` puts a shortcut on the
-desktop.
+desktop, and one for Mestream Host.
+
+### For the TV
+
+The TV app is built on Linux, or on Windows inside
+[WSL](https://learn.microsoft.com/windows/wsl/install). You need Rust, a C
+compiler, CMake, curl, rsync (for WSL) and npm; the script fetches LG's
+packaging tool and the webOS toolchain itself.
+
+```sh
+./webos/build.sh
+```
+
+From Windows:
+
+```powershell
+wsl -d Ubuntu -u root -- bash /mnt/c/path/to/mestream/webos/scripts/wsl-build.sh
+```
+
+The result is `webos/dist/com.mestapps.mestream_<version>_arm.ipk`.
 
 ## Contributing
 
@@ -152,8 +253,14 @@ file, translate the right-hand sides and register it in `src/text/mod.rs`.
 - `%USERPROFILE%\.mestream\auth.bin`: the Microsoft sign-in token, encrypted
   with Windows DPAPI so only your Windows user on this machine can read it.
 - `settings.json` and, while a stream is open, `session.json` in the same folder.
-- Mestream talks only to Microsoft and Xbox services and to your console.
-  There is no telemetry.
+- On the TV the same files are in `/media/developer/temp/mestream`, with a log
+  of the last run. webOS offers a Developer Mode app no protected storage, so
+  **the sign-in token is not encrypted there**: other programs installed on
+  the TV could read it. Sign out before giving the TV away.
+- Mestream talks only to Microsoft and Xbox services, your console and, if you
+  use it, your own PC. There is no telemetry.
+- Allowing the TV to restart the Wi-Fi creates a scheduled task named
+  *Mestream restart Wi-Fi*. Forbidding it removes the task.
 
 `mestream logout`, or *Sign out* in the menu, removes the sign-in.
 
@@ -168,6 +275,12 @@ that came first, in particular
 [Greenlight](https://github.com/unknownskl/greenlight),
 [xal-node](https://github.com/unknownskl/xal-node) and
 [XStreaming](https://github.com/Geocld/XStreaming).
+
+LG does not document its video decoder. How to use it was learned from
+[moonlight-tv](https://github.com/mariotaku/moonlight-tv) and punktfunk, and
+the TV version is built with the
+[webOS toolchain](https://github.com/openlgtv/buildroot-nc4) of the openlgtv
+project.
 
 ## Licence
 

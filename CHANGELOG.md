@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Mestream for LG TVs** (webOS): plays an Xbox or a Windows PC on the TV,
+  with sign-in, source choice and settings menu driven by the remote. Tested
+  on an LG OLED C5.
+- **Mestream Host**: sends a Windows PC's screen and sound to the TV, up to
+  1080p at 60 fps. The sound plays either on the TV or on the PC, never on
+  both. The TV can restart the PC's Wi-Fi if that is allowed on the PC.
+- Lost video packets are asked for again at once. A lost packet used to freeze
+  the picture until the console had sent a complete new one: with 1 % of
+  packets lost, a test showed 9 pictures a second before and 60 now.
+- Sound no longer wavers in pitch when it catches up after a hiccup.
+
 ## 0.2.0
 
 The first public release.

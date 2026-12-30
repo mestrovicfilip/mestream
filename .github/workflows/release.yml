@@ -12,7 +12,27 @@ permissions:
   contents: write
 
 jobs:
+  tv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check that the TV app has the same version
+        run: |
+          version="$(jq -r .version webos/packaging/appinfo.json)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match version $version in webos/packaging/appinfo.json"
+            exit 1
+          fi
+      - name: Build the LG TV app
+        run: sh webos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mestream-tv
+          path: webos/dist/*.ipk
+          if-no-files-found: error
+
   release:
+    needs: tv
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -41,6 +61,10 @@ jobs:
       - name: Build and package
         shell: pwsh
         run: ./assets/package.ps1
+      - uses: actions/download-artifact@v4
+        with:
+          name: mestream-tv
+          path: dist
       - name: Publish
         shell: pwsh
         env:
@@ -48,8 +72,11 @@ jobs:
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           $zip = "dist/Mestream-$version-windows-x64.zip"
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  Mestream-$version-windows-x64.zip" | Out-File -Encoding ascii "$zip.sha256"
+          $ipk = "dist/com.mestapps.mestream_${version}_arm.ipk"
+          foreach ($file in $zip, $ipk) {
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            "$hash  $(Split-Path -Leaf $file)" | Out-File -Encoding ascii "$file.sha256"
+          }
 
           # The notes are this version's section of the changelog.
           $section = @()
@@ -60,4 +87,4 @@ jobs:
           }
           ($section -join "`n").Trim() | Out-File -Encoding utf8 notes.md
 
-          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" --title "Mestream $version" --notes-file notes.md
+          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" $ipk "$ipk.sha256" --title "Mestream $version" --notes-file notes.md

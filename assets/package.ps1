@@ -1,4 +1,5 @@
-# Builds the release program and packs it with the README and licence into
+# Builds the release program and packs it with a starter for Mestream Host, the
+# README and the licence into
 # dist\Mestream-<version>-windows-x64.zip, ready to attach to a GitHub release.
 $ErrorActionPreference = 'Stop'
 
@@ -26,6 +27,8 @@ try {
     New-Item -ItemType Directory -Force $stage | Out-Null
 
     Copy-Item 'target\release\mestream.exe', 'README.md', 'LICENSE' $stage
+    # Something to double-click: Mestream Host is the same program with an argument.
+    "@start `"`" `"%~dp0mestream.exe`" host" | Out-File -Encoding ascii (Join-Path $stage 'Mestream Host.cmd')
     $zip = Join-Path $root "dist\$name.zip"
     if (Test-Path $zip) { Remove-Item -Force $zip }
     Compress-Archive -Path "$stage\*" -DestinationPath $zip

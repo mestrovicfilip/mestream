@@ -1,4 +1,5 @@
-# Draws the Mestream icon and puts a "Mestream" shortcut on the desktop.
+# Draws the Mestream icon and puts shortcuts for Mestream and Mestream Host on
+# the desktop.
 # Run again after moving the project folder.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -68,19 +69,22 @@ $writer.Flush()
 [System.IO.File]::WriteAllBytes($icoPath, $stream.ToArray())
 $writer.Dispose()
 
-$desktop = [Environment]::GetFolderPath('Desktop')
-$linkPath = Join-Path $desktop 'Mestream.lnk'
 $shell = New-Object -ComObject WScript.Shell
-$link = $shell.CreateShortcut($linkPath)
-$link.TargetPath = $exe
-$link.Arguments = ''
-$link.WorkingDirectory = $root
-$link.IconLocation = "$icoPath,0"
-$link.Description = 'Xbox remote play'
-# Start the helper console minimised; Mestream lets go of it at once.
-$link.WindowStyle = 7
-$link.Save()
+function New-DesktopShortcut($name, $arguments, $description) {
+    $linkPath = Join-Path ([Environment]::GetFolderPath('Desktop')) "$name.lnk"
+    $link = $shell.CreateShortcut($linkPath)
+    $link.TargetPath = $exe
+    $link.Arguments = $arguments
+    $link.WorkingDirectory = $root
+    $link.IconLocation = "$icoPath,0"
+    $link.Description = $description
+    # Start the helper console minimised; Mestream lets go of it at once.
+    $link.WindowStyle = 7
+    $link.Save()
+    "shortcut: $linkPath"
+}
 
 "icon:     $icoPath"
-"shortcut: $linkPath"
+New-DesktopShortcut 'Mestream' '' 'Xbox remote play'
+New-DesktopShortcut 'Mestream Host' 'host' 'Stream this PC to a TV'
 "target:   $exe (exists: $(Test-Path $exe))"

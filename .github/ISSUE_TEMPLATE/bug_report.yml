@@ -18,6 +18,16 @@ body:
         the result here. Network addresses are already removed from it; the
         name of your console is not, so edit that out if you prefer.
       render: text
+  - type: dropdown
+    id: part
+    attributes:
+      label: What were you using?
+      options:
+        - Xbox on Windows
+        - Xbox on an LG TV
+        - A PC on an LG TV (Mestream Host)
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
@@ -28,14 +38,15 @@ body:
   - type: input
     id: device
     attributes:
-      label: Device and console
-      placeholder: "ROG Xbox Ally X, Windows 11 / Xbox Series S"
+      label: Devices
+      description: What shows the picture, and what it comes from.
+      placeholder: "LG OLED C5 / Xbox Series S"
     validations:
       required: true
   - type: dropdown
     id: network
     attributes:
-      label: How is the console connected?
+      label: How is the console or PC connected?
       options:
         - Cable
         - Wi-Fi

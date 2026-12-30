@@ -20,3 +20,15 @@ jobs:
         run: cargo clippy --locked -- -D warnings
       - name: Test
         run: cargo test --locked
+
+  tv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the LG TV app
+        run: sh webos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mestream-tv
+          path: webos/dist/*.ipk
+          if-no-files-found: error
