@@ -4,7 +4,7 @@
 
 - **Mestream for LG TVs** (webOS): plays an Xbox or a Windows PC on the TV,
   with sign-in, source choice and settings menu driven by the remote. Tested
-  on an LG OLED C5.
+  on an LG OLED C5. A guided script installs it from a Windows PC.
 - **Mestream Host**: sends a Windows PC's screen and sound to the TV, up to
   1080p at 60 fps. The sound plays either on the TV or on the PC, never on
   both. The TV can restart the PC's Wi-Fi if that is allowed on the PC.

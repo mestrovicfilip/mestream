@@ -126,19 +126,24 @@ straight to the TV's own video decoder.
 machine that runs the game: to the Xbox itself, or to the PC. That works from
 another room as far as the controller's own radio reaches.
 
-**Install.** LG's store does not carry Mestream, so the TV has to be in
-Developer Mode:
+**Install.** From a Windows PC on the same network, open *Terminal* and run:
 
-1. Install LG's *Developer Mode* app on the TV, sign in with a free LG
-   developer account, and turn on *Dev Mode Status* and *Key Server*. The mode
-   runs out after a while; extend it in the same app.
-2. Install the `.ipk` file with
-   [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop), or
-   with LG's command line tools once the TV is set up there as `tv`:
+```powershell
+irm https://raw.githubusercontent.com/mestrovicfilip/mestream/main/webos/install.ps1 | iex
+```
 
-   ```powershell
-   ares-install --device tv com.mestapps.mestream_0.2.0_arm.ipk
-   ```
+It downloads the latest release, tells you what to turn on, finds the TV and
+installs the app. *Install on TV* in the release zip does the same. The script
+is [here](webos/install.ps1) if you want to read it first.
+
+LG's store does not carry Mestream, so the TV has to be in *Developer Mode*.
+That needs a free LG developer account; the script explains the steps. The
+mode runs out after a while and the TV then removes the app, so extend it now
+and then in the *Developer Mode* app.
+
+On a Mac or Linux, or to do it by hand: put the TV in Developer Mode and
+install the `.ipk` file from the release with
+[webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop).
 
 **Use.** Choose Xbox or a PC with the remote. For the Xbox you sign in with a
 code, as on Windows. While something is playing, **OK** or **Back** opens the
@@ -236,6 +241,11 @@ wsl -d Ubuntu -u root -- bash /mnt/c/path/to/mestream/webos/scripts/wsl-build.sh
 ```
 
 The result is `webos/dist/com.mestapps.mestream_<version>_arm.ipk`.
+To put it on the TV:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File webos\install.ps1 -Package (Get-Item webos\dist\*.ipk)
+```
 
 ## Contributing
 
