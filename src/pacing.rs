@@ -77,12 +77,60 @@ impl VideoPacer {
     }
 }
 
+/// Reads sound between two samples. Drawing a straight line from one to the
+/// next would dull high notes by an amount that changes with the position,
+/// which is a wobble of its own. This weighs the sixteen samples around the
+/// position the way the original wave ran through them (a windowed sinc).
+struct Interpolator {
+    /// The weights for evenly spaced positions from one sample to the next.
+    weights: Vec<[f32; Self::SPAN]>,
+}
+
+impl Interpolator {
+    const SPAN: usize = 16;
+    /// How many samples ahead of and behind the one at the position are used.
+    const BEFORE: usize = Self::SPAN / 2 - 1;
+    const AFTER: usize = Self::SPAN / 2;
+    const POSITIONS: usize = 256;
+
+    fn new() -> Self {
+        let weights = (0..=Self::POSITIONS)
+            .map(|position| {
+                let position = position as f64 / Self::POSITIONS as f64;
+                let row: [f64; Self::SPAN] = std::array::from_fn(|sample| {
+                    let distance = sample as f64 - Self::BEFORE as f64 - position;
+                    let x = std::f64::consts::PI * distance;
+                    let wave = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+                    let window = (x / Self::SPAN as f64).cos().powi(2);
+                    wave * window
+                });
+                // Exactly 1 in total, so that loudness does not depend on the position.
+                let total: f64 = row.iter().sum();
+                row.map(|weight| (weight / total) as f32)
+            })
+            .collect();
+        Self { weights }
+    }
+
+    /// The value `phase` (0..1) of the way from one sample to the next.
+    /// `input` starts `BEFORE` frames ahead of the first of the two, and
+    /// `stride` is the distance between two samples of the same channel.
+    fn read(&self, input: &[f32], stride: usize, phase: f32) -> f32 {
+        let place = phase * Self::POSITIONS as f32;
+        let row = (place as usize).min(Self::POSITIONS - 1);
+        let t = place - row as f32;
+        let (here, next) = (&self.weights[row], &self.weights[row + 1]);
+        let samples = input.iter().step_by(stride);
+        samples.zip(here.iter().zip(next)).map(|(sample, (a, b))| sample * (a + (b - a) * t)).sum()
+    }
+}
+
 /// Audio samples waiting for the sound card.
 ///
 /// Whatever sits in here is delay you can hear, so the buffer keeps only a
 /// small reserve: the level it should never drop below between two packets.
 /// It watches the lowest level it actually reaches. Anything above the
-/// reserve was never needed, and is played off slightly fast until it is
+/// reserve was never needed, and is played off very slightly fast until it is
 /// gone. Running empty means the reserve was too small, so it grows a step,
 /// and shrinks back slowly once playback has been clean for a while.
 pub struct AudioBuffer {
@@ -104,6 +152,9 @@ pub struct AudioBuffer {
     surplus: usize,
     /// Position between two input frames while playing fast.
     phase: f32,
+    between: Interpolator,
+    /// The last frames played, which reading between frames looks back at.
+    history: VecDeque<f32>,
     clean_samples: usize,
     /// Everything played so far, to know when the start is behind us.
     played_samples: usize,
@@ -125,20 +176,26 @@ const FADE_MS: usize = 5;
 const WINDOW_MS: usize = 2000;
 /// A lowest level this close to the reserve is left alone.
 const TOLERANCE_MS: usize = 3;
-/// How much faster than real time a surplus is played off: too little to
-/// hear as a change of pitch, enough to shed 30 ms every second.
-const CATCH_UP: f32 = 0.03;
+/// How much faster than real time a surplus is played off. This raises the
+/// pitch by as much: 3 % was plainly heard as a wobble, while 0.3 % is a
+/// twentieth of a semitone. It sheds 3 ms every second.
+const CATCH_UP: f32 = 0.003;
 /// A backlog this far above the reserve (a burst after a network stall) is
 /// cut out at once instead of played off.
 const BACKLOG_MS: usize = 80;
 /// Running empty raises the reserve by this much...
 const RESERVE_STEP_MS: usize = 10;
 /// ...and this much clean playback takes one millisecond off again.
-const RESERVE_DECAY_MS: usize = 10_000;
+///
+/// A handheld is patient, since its network is steady and a gap in the sound
+/// is worse than a few extra milliseconds. On a TV a rough minute (the
+/// console busy with a download, say) fills the reserve to the top, and at
+/// that pace the sound would trail the picture for ten minutes afterwards.
+const RESERVE_DECAY_MS: usize = if cfg!(windows) { 10_000 } else { 1_500 };
 /// A reserve that just proved too small is not tried again for this long:
 /// shrinking straight back to it would only produce the same gap again,
 /// every couple of minutes.
-const CAUTION_MS: usize = 600_000;
+const CAUTION_MS: usize = if cfg!(windows) { 600_000 } else { 300_000 };
 /// The console stops sending while there is nothing to hear. Running empty
 /// for longer than this is such a pause, not a late packet, and no reason to
 /// hold more in reserve.
@@ -167,6 +224,8 @@ impl AudioBuffer {
             window_left: 0,
             surplus: 0,
             phase: 0.0,
+            between: Interpolator::new(),
+            history: VecDeque::from(vec![0.0; Interpolator::BEFORE * channels]),
             clean_samples: 0,
             played_samples: 0,
             dry_samples: None,
@@ -253,54 +312,64 @@ impl AudioBuffer {
             self.start_window();
         }
 
-        let fast = self.surplus > 0;
-        let needed = if fast { self.fast_input_len(out.len()) } else { out.len() };
+        let needed = if self.surplus > 0 { self.fast_input_len(out.len()) } else { out.len() };
         if self.samples.len() < needed {
             self.play_until_empty(out);
             return;
         }
-        if fast {
+        if self.surplus > 0 {
             self.play_fast(out);
         } else {
             for slot in out.iter_mut() {
                 *slot = self.samples.pop_front().unwrap_or(0.0);
             }
+            self.remember(out);
         }
         self.fade_in(out);
         self.judge_level(out.len());
     }
 
+    /// Keeps the end of what was just played, for `play_fast` to look back at.
+    fn remember(&mut self, played: &[f32]) {
+        let length = self.history.len();
+        self.history.extend(&played[played.len().saturating_sub(length)..]);
+        self.history.drain(..self.history.len() - length);
+    }
+
     /// How much input playing `out_len` samples fast can touch.
     fn fast_input_len(&self, out_len: usize) -> usize {
         let frames = out_len / self.channels;
-        ((frames as f32 * (1.0 + CATCH_UP)) as usize + 2) * self.channels
+        ((frames as f32 * (1.0 + CATCH_UP)) as usize + 1 + Interpolator::AFTER) * self.channels
     }
 
     /// Plays a little more input than output, reading between input frames.
+    /// Every time the position has gained a whole frame, that much of the
+    /// surplus is gone; once all of it is, the rest plays as it came.
     fn play_fast(&mut self, out: &mut [f32]) {
         let channels = self.channels;
-        let frames = out.len() / channels;
-        let input = self.samples.make_contiguous();
-        let mut position = self.phase;
-        for frame in 0..frames {
-            let index = position as usize;
-            let t = position - index as f32;
-            for channel in 0..channels {
-                let here = input[index * channels + channel];
-                let next = input[(index + 1) * channels + channel];
-                out[frame * channels + channel] = here + (next - here) * t;
+        let needed = self.fast_input_len(out.len());
+        let input: Vec<f32> = self.history.iter().chain(self.samples.iter().take(needed)).copied().collect();
+        let mut index = 0;
+        for frame in out.chunks_exact_mut(channels) {
+            for (channel, slot) in frame.iter_mut().enumerate() {
+                *slot = self.between.read(&input[index * channels + channel..], channels, self.phase);
             }
-            position += 1.0 + CATCH_UP;
+            index += 1;
+            if self.surplus > 0 {
+                self.phase += CATCH_UP;
+                if self.phase >= 1.0 {
+                    index += 1;
+                    self.phase -= 1.0;
+                    self.surplus = self.surplus.saturating_sub(channels);
+                    self.skipped_samples += channels as u64;
+                    if self.surplus == 0 {
+                        self.phase = 0.0;
+                    }
+                }
+            }
         }
-        let consumed = position as usize;
-        self.phase = position - consumed as f32;
-        self.samples.drain(..consumed * channels);
-        let removed = consumed.saturating_sub(frames) * channels;
-        self.skipped_samples += removed as u64;
-        self.surplus = self.surplus.saturating_sub(removed);
-        if self.surplus == 0 {
-            self.phase = 0.0;
-        }
+        self.samples.drain(..index * channels);
+        self.remember(&input[..(Interpolator::BEFORE + index) * channels]);
     }
 
     fn fade_in(&mut self, out: &mut [f32]) {
@@ -583,7 +652,7 @@ mod tests {
         b.push(&vec![0.25; samples(60)]);
         let before = play_steadily(&mut b, 1);
         assert!(before >= 60, "nothing is removed before the level has been watched: {before} ms");
-        play_steadily(&mut b, 8);
+        play_steadily(&mut b, 24);
         let settled = play_steadily(&mut b, 2);
         assert!((9..=14).contains(&settled), "settles at the reserve: {settled} ms");
         assert_eq!(b.underruns, 0);
@@ -616,6 +685,54 @@ mod tests {
         b.push(&vec![0.25; samples(20)]);
         b.pull(&mut out);
         assert!(out.iter().all(|s| (*s - 0.25).abs() < 1e-6), "a steady level stays steady");
+    }
+
+    /// Plays a tone with a surplus of 30 ms, and returns it from the moment
+    /// catching up begins until well after it is over (one channel).
+    fn catch_up_on_a_tone(hertz: f32) -> Vec<f32> {
+        let mut b = buffer();
+        let mut sent = 0;
+        let mut push = |b: &mut AudioBuffer, ms: usize| {
+            let step = f64::from(hertz) / 48000.0;
+            let packet: Vec<f32> = (0..samples(ms))
+                .map(|i| 0.5 * (((sent + i / 2) as f64 * step).fract() * std::f64::consts::TAU).sin() as f32)
+                .collect();
+            sent += samples(ms) / 2;
+            b.push(&packet);
+        };
+        push(&mut b, 20);
+        push(&mut b, 40);
+        let mut heard = Vec::new();
+        let mut out = vec![0f32; samples(10)];
+        for _ in 0..20 * 50 {
+            push(&mut b, 20);
+            for _ in 0..2 {
+                b.pull(&mut out);
+                if b.skipped_samples > 0 {
+                    heard.extend(out.iter().step_by(2));
+                }
+            }
+        }
+        assert!(b.skipped_samples >= samples(25) as u64 && b.surplus == 0, "caught up: {}", b.skipped_samples);
+        heard
+    }
+
+    #[test]
+    fn audio_catching_up_is_not_heard_in_a_tone() {
+        for hertz in [500.0, 3000.0, 12000.0] {
+            let heard = catch_up_on_a_tone(hertz);
+            // The loudness of every 4 ms stays the same ...
+            for (index, block) in heard.chunks_exact(192).enumerate() {
+                let loudness = (block.iter().map(|s| s * s).sum::<f32>() / 192.0).sqrt();
+                assert!((loudness / 0.35355 - 1.0).abs() < 0.03, "{hertz} Hz, block {index}: {loudness}");
+            }
+            // ... and there is no click: in a pure tone each sample follows from the two before.
+            let turn = 2.0 * (std::f32::consts::TAU * hertz / 48000.0).cos();
+            for (index, three) in heard.windows(3).enumerate() {
+                let off = (three[2] + three[0] - turn * three[1]).abs();
+                assert!(off < 0.008, "{hertz} Hz, sample {index}: off by {off}");
+            }
+        }
     }
 
     #[test]
